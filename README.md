@@ -16,6 +16,24 @@
   </picture>
 </p>
 
+## About this fork
+
+This is a fork of [mkrn/spaceguard](https://github.com/mkrn/spaceguard). It adds:
+
+- **Phone alerts through [ntfy](https://ntfy.sh).** Low-space and auto-clean alerts can go to your phone
+  as well as the macOS banner. Off by default. See [Phone alerts](#phone-alerts-ntfy).
+- **Auto-clean when space runs low.** It starts in **Preview**, which deletes nothing, and works from a
+  short allowlist of caches, with a last check right before each deletion. See [Auto-clean](#auto-clean).
+- **Honest sizes.** Caches that share blocks with other folders through APFS clones (uv, Bun, pnpm) say
+  "frees at least …", and ranking and auto-clean go by that smaller figure.
+- **Unreadable folders are counted**, not skipped silently. They are never preselected or auto-cleaned.
+- **Caches in use.** Items whose app or tool is open get an "open" tag and aren't preselected.
+- **Purgeable space and local Time Machine snapshots** are shown under the disk bar, to explain why
+  cleaned space may not show up right away. Snapshots are only counted, never deleted.
+- **Unit tests.** `swift test` runs the selection, ntfy, settings and sizing tests, and CI runs them too.
+
+The fork has no DMG release of its own, so build it from source (see [Install](#install)).
+
 ## Why
 
 Xcode, simulators, Gradle, npm and friends quietly eat hundreds of gigabytes. Coding agents add to
@@ -29,7 +47,7 @@ how long it has sat untouched. The list is ranked so the big, stale, safe-to-del
 
 - **Watches free space from the menu bar.** The menu bar shows how much space is left, like `117GB`,
   in orange, then red, as the disk fills. When space drops below your threshold, you get a
-  notification saying how much can be reclaimed.
+  notification saying how much can be reclaimed, and optionally a push to your phone through ntfy.
 - **Knows where dev junk lives.** It covers 100+ cache locations and build-artifact types across
   Xcode, simulators, Android, Node, Python, Rust, Go, JVM, Ruby, Flutter, Homebrew, Docker, editors
   and AI tools, plus the build output inside your own projects.
@@ -44,7 +62,8 @@ how long it has sat untouched. The list is ranked so the big, stale, safe-to-del
   and results fill in as they're measured.
 - **Light.** It's a ~2 MB native Swift/SwiftUI app with no dependencies, using 20–40 MB of RAM. When
   idle, it only checks free space once a minute.
-- **Private.** No network access and no analytics. It reads file metadata and nothing leaves your Mac.
+- **Private.** No analytics. It reads file metadata, and nothing leaves your Mac unless you turn on ntfy
+  alerts, which send only sizes and categories, never paths or project names.
 
 ## What it finds
 
@@ -62,10 +81,13 @@ how long it has sat untouched. The list is ranked so the big, stale, safe-to-del
 
 ## Install
 
-**[⬇ Download SpaceGuard.dmg](https://github.com/mkrn/spaceguard/releases/latest/download/SpaceGuard.dmg)**
 It runs on macOS 14 or later, on Apple silicon or Intel.
 
-Open the DMG, drag SpaceGuard into Applications and launch it. Your free space, like `117GB`, appears
+This fork's changes aren't in a DMG yet, so [build from source](#build-from-source). The
+[upstream DMG](https://github.com/mkrn/spaceguard/releases/latest/download/SpaceGuard.dmg) installs the
+original app without them.
+
+For the upstream DMG: open it, drag SpaceGuard into Applications and launch it. Your free space, like `117GB`, appears
 in the menu bar; click it to open the panel. The app is signed with a Developer ID and notarized by Apple, so it opens without Gatekeeper warnings.
 To keep it running, turn on **Launch at login** in the gear menu.
 
@@ -74,7 +96,7 @@ To keep it running, turn on **Launch at login** in the gear menu.
 Requires Xcode 15 or later (or a Swift 5.9+ toolchain).
 
 ```bash
-git clone https://github.com/mkrn/spaceguard.git
+git clone https://github.com/tjdolaniv/spaceguard.git
 cd spaceguard
 ./build.sh --install
 ```
@@ -118,6 +140,16 @@ of [`release.sh`](release.sh).
   - folders that couldn't be read completely,
   - folders containing any of the above, or something you've hidden,
   - scratch folders in `/private/tmp`, including Claude Code session temp.
+
+## Phone alerts (ntfy)
+
+In Settings, turn on ntfy and pick a server and topic. The server defaults to `https://ntfy.sh`; a
+self-hosted server works too, over HTTPS or HTTP. Subscribe to the same topic in the ntfy app on your
+phone, then use **Send Test** to check it.
+
+- On public ntfy.sh anyone who knows a topic can read it, so the topic starts as a random string.
+- An optional access token, for servers that require one, is kept in the Keychain.
+- Alerts carry sizes and categories only, never paths or project names.
 
 ## Auto-clean
 
@@ -180,7 +212,7 @@ These numbers are from a Mac with about 9 million files in dev caches and projec
 Issues and pull requests are welcome, especially new cache locations and artifact rules. They live in
 [`Providers.swift`](Sources/SpaceGuard/Providers.swift) and
 [`Discovery.swift`](Sources/SpaceGuard/Discovery.swift). If you change anything that deletes, run
-`--self-test` before opening a PR.
+`swift test` and `--self-test` before opening a PR.
 
 ## License
 
