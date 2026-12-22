@@ -222,18 +222,25 @@ final class AlertsTests: XCTestCase {
         return it
     }
 
-    func testLowSpaceAlertMatchesTheExistingWording() {
-        let a = Alerts.lowSpace(level: .low, available: 18_000_000_000, recommended: 12_000_000_000)
-        XCTAssertEqual(a.title, "Disk space low: 18.0 GB left")
+    func testLowSpaceAlertNamesTheMac() {
+        let a = Alerts.lowSpace(level: .low, available: 18_000_000_000, recommended: 12_000_000_000, device: "macmini")
+        XCTAssertEqual(a.title, "Disk space low on macmini: 18.0 GB left")
         XCTAssertTrue(a.body.contains("12.0 GB"))
-        let c = Alerts.lowSpace(level: .critical, available: 1_500_000_000, recommended: 0)
-        XCTAssertEqual(c.title, "Disk almost full: 1.5 GB left")
+        let c = Alerts.lowSpace(level: .critical, available: 1_500_000_000, recommended: 0, device: "macmini")
+        XCTAssertEqual(c.title, "Disk almost full on macmini: 1.5 GB left")
         XCTAssertGreaterThan(c.priority, a.priority)
     }
 
+    func testTitlesLeaveOutAMissingDeviceName() {
+        XCTAssertEqual(Alerts.lowSpace(level: .low, available: 18_000_000_000, recommended: 0, device: "").title,
+                       "Disk space low: 18.0 GB left")
+        XCTAssertEqual(Alerts.cleaned(items: [], freed: 3_000_000_000, failures: 0, device: " ").title, "Freed about 3.0 GB")
+    }
+
     func testPreviewSaysItWouldFreeAndNamesCategoriesButNoPaths() {
-        let a = Alerts.preview(items: [item("DerivedData", .xcode, 8), item("npm", .node, 4)], freed: 12_000_000_000, available: 15_000_000_000)
-        XCTAssertTrue(a.title.contains("Would free"))
+        let a = Alerts.preview(items: [item("DerivedData", .xcode, 8), item("npm", .node, 4)], freed: 12_000_000_000,
+                               available: 15_000_000_000, device: "macmini")
+        XCTAssertEqual(a.title, "Would free 12.0 GB on macmini (15.0 GB left)")
         XCTAssertTrue(a.body.contains("Xcode"))
         XCTAssertTrue(a.body.contains("Node"))
         XCTAssertFalse(a.body.contains("/Users"))
@@ -241,11 +248,24 @@ final class AlertsTests: XCTestCase {
     }
 
     func testCleanedAlertReportsFreedSpaceAndFailures() {
-        let ok = Alerts.cleaned(items: [item("a", .node, 3)], freed: 3_000_000_000, failures: 0)
-        XCTAssertTrue(ok.title.contains("Freed"))
+        let ok = Alerts.cleaned(items: [item("a", .node, 3)], freed: 3_000_000_000, failures: 0, device: "macmini")
+        XCTAssertEqual(ok.title, "Freed about 3.0 GB on macmini")
         XCTAssertFalse(ok.body.contains("/Users"))
-        let bad = Alerts.cleaned(items: [item("a", .node, 3)], freed: 3_000_000_000, failures: 2)
+        let bad = Alerts.cleaned(items: [item("a", .node, 3)], freed: 3_000_000_000, failures: 2, device: "macmini")
         XCTAssertTrue(bad.body.contains("2 failed"))
+    }
+
+    func testTestAlertNamesTheMac() {
+        XCTAssertEqual(Alerts.test(device: "macmini").title, "SpaceGuard test from macmini")
+        XCTAssertEqual(Alerts.test(device: "").title, "SpaceGuard test")
+    }
+
+    func testDeviceNameIsTheShortHostName() {
+        XCTAssertEqual(Device.shortName("macmini.local"), "macmini")
+        XCTAssertEqual(Device.shortName("macmini"), "macmini")
+        XCTAssertEqual(Device.shortName("  "), "")
+        XCTAssertFalse(Device.name.isEmpty)
+        XCTAssertFalse(Device.name.hasSuffix(".local"))
     }
 }
 
