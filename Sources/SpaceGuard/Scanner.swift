@@ -96,7 +96,8 @@ final class Scanner: @unchecked Sendable {
         emit(checks.indices.map { items[$0] })
         timing.total = Date().timeIntervalSince(t0)
         phase = "Done"
-        return items.filter { $0.bytes >= 1_000_000 }
+        // Worktrees stay however small they are, so folders containing one are known to.
+        return items.filter { $0.bytes >= 1_000_000 || $0.category == .worktree }
     }
 
     static func isInBackup(_ path: String) -> Bool {
@@ -220,6 +221,7 @@ final class Scanner: @unchecked Sendable {
             it.paths = [f.path]
             it.ageMatters = f.kind.ageMatters
             it.note = f.kind.note
+            if f.git != nil, f.git?.isLinkedWorktree != true { it.autoClean = f.kind.autoClean }
             it.project = Scanner.projectLabel(parent: f.parent, git: f.git)
             it.branch = f.git?.branchLabel
             it.agent = Agent.detect(path: f.path, branch: f.git?.branch)
@@ -328,7 +330,7 @@ final class Scanner: @unchecked Sendable {
 /// Per-tree sizes from earlier scans. A tree is reused only if nothing in it had changed for 3 days
 /// when it was last walked, its folder mtime is unchanged, the same nested items sit inside it, and
 /// the entry is less than 3 days old. Deep edits in a long-quiet tree can be missed until the next
-/// full scan; that only affects the number shown, never what gets deleted.
+/// full scan; that only affects the numbers shown. Auto-clean rechecks ages on disk before deleting.
 final class SizeCache: @unchecked Sendable {
     struct Entry: Codable {
         var bytes: Int64

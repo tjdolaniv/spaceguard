@@ -145,6 +145,8 @@ struct CleanItem: Identifiable, Sendable, Codable {
     var inUse = false
     var action: CleanAction
     var sized = false
+    /// Set only for the few caches auto-clean may delete on its own. nil = only ever by hand.
+    var autoClean: AutoCleanRule? = nil
 
     var primaryPath: String? { paths.first ?? displayPath }
 
@@ -167,8 +169,15 @@ struct CleanItem: Identifiable, Sendable, Codable {
         return gb * ageFactor * safetyFactor * (warning == nil ? 1 : 0.3) * (inUse ? 0.3 : 1)
     }
 
+    /// Scratch folders in /private/tmp can hold work that was never in git, so nothing picks them for you.
+    var isScratch: Bool {
+        guard case .remove = action, category == .temp || category == .ai else { return false }
+        return paths.contains { $0.hasPrefix("/private/tmp/") }
+    }
+
+    /// Judges this item alone. For preselection use `Nesting.recommended`, which also looks at what's inside.
     var isRecommended: Bool {
-        guard sized, bytes >= 20_000_000, warning == nil, !inUse else { return false }
+        guard sized, bytes >= 20_000_000, warning == nil, !inUse, !isScratch else { return false }
         switch safety {
         case .safe: return !ageMatters || effectiveAge >= 2
         case .rebuildable: return effectiveAge >= 21

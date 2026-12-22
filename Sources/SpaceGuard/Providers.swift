@@ -23,11 +23,14 @@ struct Providers {
         let safety: Safety
         var ageMatters = false
         var note: String? = nil
+        /// Lets auto-clean delete it. Leave nil unless the tool rebuilds the whole folder by itself:
+        /// e.g. Poetry keeps real virtualenvs in its cache, and ~/.m2 holds locally installed artifacts.
+        var autoClean: AutoCleanRule? = nil
     }
 
     static let locations: [Loc] = [
         // Xcode
-        Loc(path: "Library/Developer/Xcode/UserData/Previews", title: "SwiftUI Previews data", category: .xcode, safety: .safe),
+        Loc(path: "Library/Developer/Xcode/UserData/Previews", title: "SwiftUI Previews data", category: .xcode, safety: .safe, autoClean: .init(tools: [.xcode, .simulator])),
         Loc(path: "Library/Developer/Xcode/DocumentationCache", title: "Xcode documentation cache", category: .xcode, safety: .safe),
         Loc(path: "Library/Developer/Xcode/DocumentationIndex", title: "Xcode documentation index", category: .xcode, safety: .safe),
         Loc(path: "Library/Developer/Xcode/Products", title: "Xcode Products", category: .xcode, safety: .safe),
@@ -36,17 +39,17 @@ struct Providers {
         Loc(path: "Library/Developer/DVTDownloads", title: "Xcode downloads", category: .xcode, safety: .safe),
         Loc(path: "Library/Developer/DeveloperDiskImages", title: "Developer disk images", category: .xcode, safety: .safe),
         Loc(path: "Library/Caches/com.apple.dt.Xcode", title: "Xcode cache", category: .xcode, safety: .safe),
-        Loc(path: "Library/Caches/org.swift.swiftpm", title: "SwiftPM cache", category: .xcode, safety: .safe),
-        Loc(path: "Library/Caches/CocoaPods", title: "CocoaPods cache", category: .xcode, safety: .safe),
+        Loc(path: "Library/Caches/org.swift.swiftpm", title: "SwiftPM cache", category: .xcode, safety: .safe, autoClean: .init(tools: [.xcode])),
+        Loc(path: "Library/Caches/CocoaPods", title: "CocoaPods cache", category: .xcode, safety: .safe, autoClean: .init(tools: [.cocoapods])),
         Loc(path: ".cocoapods/repos", title: "CocoaPods spec repos", category: .xcode, safety: .safe, note: "the trunk CDN is used by default now"),
-        Loc(path: "Library/Caches/org.carthage.CarthageKit", title: "Carthage cache", category: .xcode, safety: .safe),
+        Loc(path: "Library/Caches/org.carthage.CarthageKit", title: "Carthage cache", category: .xcode, safety: .safe, autoClean: .init(tools: [.carthage])),
         // Simulators
         Loc(path: "Library/Developer/CoreSimulator/Caches", title: "Simulator caches", category: .simulator, safety: .safe),
         Loc(path: "Library/Developer/XCTestDevices", title: "Test-runner simulator clones", category: .simulator, safety: .safe),
         Loc(path: "Library/Developer/XCPGDevices", title: "Playground simulators", category: .simulator, safety: .safe),
-        Loc(path: "Library/Logs/CoreSimulator", title: "Simulator logs", category: .simulator, safety: .safe),
+        Loc(path: "Library/Logs/CoreSimulator", title: "Simulator logs", category: .simulator, safety: .safe, autoClean: .init(tools: [.xcode, .simulator])),
         // Android / Gradle
-        Loc(path: ".gradle/caches", title: "Gradle caches", category: .android, safety: .safe, note: "re-downloaded on next build"),
+        Loc(path: ".gradle/caches", title: "Gradle caches", category: .android, safety: .safe, note: "re-downloaded on next build", autoClean: .init(tools: [.gradle])),
         Loc(path: ".gradle/daemon", title: "Gradle daemon logs", category: .android, safety: .safe),
         Loc(path: ".gradle/native", title: "Gradle native libs", category: .android, safety: .safe),
         Loc(path: ".gradle/kotlin-profile", title: "Kotlin build reports", category: .android, safety: .safe),
@@ -60,15 +63,15 @@ struct Providers {
         Loc(path: "Library/Caches/Coursier", title: "Coursier cache", category: .jvm, safety: .safe),
         Loc(path: ".cache/coursier", title: "Coursier cache", category: .jvm, safety: .safe),
         // Node
-        Loc(path: ".npm/_cacache", title: "npm cache", category: .node, safety: .safe, note: "re-downloaded on demand"),
+        Loc(path: ".npm/_cacache", title: "npm cache", category: .node, safety: .safe, note: "re-downloaded on demand", autoClean: .init(tools: [.jsPackages])),
         Loc(path: ".npm/_npx", title: "npx cache", category: .node, safety: .safe),
-        Loc(path: ".npm/_logs", title: "npm logs", category: .node, safety: .safe),
+        Loc(path: ".npm/_logs", title: "npm logs", category: .node, safety: .safe, autoClean: .init(tools: [.jsPackages])),
         Loc(path: ".npm/_prebuilds", title: "npm prebuilds", category: .node, safety: .safe),
-        Loc(path: "Library/Caches/Yarn", title: "Yarn cache", category: .node, safety: .safe),
-        Loc(path: ".yarn/berry/cache", title: "Yarn Berry cache", category: .node, safety: .safe),
-        Loc(path: ".cache/yarn", title: "Yarn cache", category: .node, safety: .safe),
+        Loc(path: "Library/Caches/Yarn", title: "Yarn cache", category: .node, safety: .safe, autoClean: .init(tools: [.jsPackages])),
+        Loc(path: ".yarn/berry/cache", title: "Yarn Berry cache", category: .node, safety: .safe, autoClean: .init(tools: [.jsPackages])),
+        Loc(path: ".cache/yarn", title: "Yarn cache", category: .node, safety: .safe, autoClean: .init(tools: [.jsPackages])),
         Loc(path: "Library/Caches/pnpm", title: "pnpm metadata cache", category: .node, safety: .safe),
-        Loc(path: ".bun/install/cache", title: "Bun cache", category: .node, safety: .safe),
+        Loc(path: ".bun/install/cache", title: "Bun cache", category: .node, safety: .safe, autoClean: .init(tools: [.jsPackages])),
         Loc(path: "Library/Caches/deno", title: "Deno cache", category: .node, safety: .safe),
         Loc(path: ".nvm/.cache", title: "nvm downloads", category: .node, safety: .safe),
         Loc(path: "Library/Caches/node-gyp", title: "node-gyp headers", category: .node, safety: .safe),
@@ -89,9 +92,9 @@ struct Providers {
         Loc(path: ".expo/expo-go", title: "Expo Go builds", category: .node, safety: .safe),
         Loc(path: ".cache/firebase", title: "Firebase emulators", category: .node, safety: .rebuildable),
         // Python
-        Loc(path: "Library/Caches/pip", title: "pip cache", category: .python, safety: .safe),
-        Loc(path: ".cache/pip", title: "pip cache", category: .python, safety: .safe),
-        Loc(path: ".cache/uv", title: "uv cache", category: .python, safety: .safe),
+        Loc(path: "Library/Caches/pip", title: "pip cache", category: .python, safety: .safe, autoClean: .init(tools: [.pip])),
+        Loc(path: ".cache/pip", title: "pip cache", category: .python, safety: .safe, autoClean: .init(tools: [.pip])),
+        Loc(path: ".cache/uv", title: "uv cache", category: .python, safety: .safe, autoClean: .init(tools: [.uv], toolClones: ["git-v0"])),
         Loc(path: "Library/Caches/pypoetry", title: "Poetry cache", category: .python, safety: .safe),
         Loc(path: ".cache/pre-commit", title: "pre-commit envs", category: .python, safety: .safe),
         Loc(path: "miniconda3/pkgs", title: "Conda package cache", category: .python, safety: .safe),
@@ -100,24 +103,24 @@ struct Providers {
         Loc(path: "opt/anaconda3/pkgs", title: "Conda package cache", category: .python, safety: .safe),
         Loc(path: ".conda/pkgs", title: "Conda package cache", category: .python, safety: .safe),
         // Rust / Go / Ruby / Dart / .NET
-        Loc(path: ".cargo/registry", title: "Cargo registry", category: .rust, safety: .safe),
+        Loc(path: ".cargo/registry", title: "Cargo registry", category: .rust, safety: .safe, autoClean: .init(tools: [.cargo], toolClones: ["index"])),
         Loc(path: ".cargo/git", title: "Cargo git checkouts", category: .rust, safety: .safe),
-        Loc(path: "Library/Caches/Mozilla.sccache", title: "sccache", category: .rust, safety: .safe),
-        Loc(path: "Library/Caches/go-build", title: "Go build cache", category: .go, safety: .safe),
-        Loc(path: "go/pkg/mod", title: "Go module cache", category: .go, safety: .safe, note: "re-downloaded on demand"),
+        Loc(path: "Library/Caches/Mozilla.sccache", title: "sccache", category: .rust, safety: .safe, autoClean: .init(tools: [.cargo])),
+        Loc(path: "Library/Caches/go-build", title: "Go build cache", category: .go, safety: .safe, autoClean: .init(tools: [.go])),
+        Loc(path: "go/pkg/mod", title: "Go module cache", category: .go, safety: .safe, note: "re-downloaded on demand", autoClean: .init(tools: [.go])),
         Loc(path: ".gem/specs", title: "RubyGems specs cache", category: .ruby, safety: .safe),
         Loc(path: ".bundle/cache", title: "Bundler cache", category: .ruby, safety: .safe),
         Loc(path: ".pub-cache", title: "Dart/Flutter packages", category: .flutter, safety: .rebuildable, note: "flutter pub get restores it"),
         Loc(path: ".dartServer", title: "Dart analysis cache", category: .flutter, safety: .safe),
         Loc(path: ".nuget/packages", title: "NuGet packages", category: .misc, safety: .safe),
         // Homebrew
-        Loc(path: "Library/Caches/Homebrew", title: "Homebrew downloads", category: .homebrew, safety: .safe),
-        Loc(path: "Library/Logs/Homebrew", title: "Homebrew logs", category: .homebrew, safety: .safe),
+        Loc(path: "Library/Caches/Homebrew", title: "Homebrew downloads", category: .homebrew, safety: .safe, autoClean: .init(tools: [.homebrew])),
+        Loc(path: "Library/Logs/Homebrew", title: "Homebrew logs", category: .homebrew, safety: .safe, autoClean: .init(tools: [.homebrew])),
         // Editors
         Loc(path: "Library/Caches/vscode-cpptools", title: "C/C++ IntelliSense cache", category: .ide, safety: .safe),
         Loc(path: "Library/Application Support/Code/User/workspaceStorage", title: "VS Code workspace storage", category: .ide, safety: .caution, ageMatters: true),
         Loc(path: "Library/Application Support/Cursor/User/workspaceStorage", title: "Cursor workspace storage", category: .ide, safety: .caution, ageMatters: true, note: "holds Cursor chat history"),
-        Loc(path: "Library/Logs/JetBrains", title: "JetBrains logs", category: .ide, safety: .safe),
+        Loc(path: "Library/Logs/JetBrains", title: "JetBrains logs", category: .ide, safety: .safe, autoClean: .init(tools: [.jetbrains])),
         // AI tools
         Loc(path: "Library/Caches/claude-cli-nodejs", title: "Claude Code logs", category: .ai, safety: .safe),
         Loc(path: ".claude/debug", title: "Claude Code debug logs", category: .ai, safety: .safe),
@@ -152,6 +155,7 @@ struct Providers {
             var it = item(p, loc.title, loc.category, loc.safety)
             it.ageMatters = loc.ageMatters
             it.note = loc.note
+            it.autoClean = loc.autoClean
             items.append(it)
         }
         for app in Self.electronApps {
@@ -210,6 +214,7 @@ struct Providers {
                 it.project = c.name.split(separator: "-").dropLast().joined(separator: "-")
             }
             it.activity = plist?["LastAccessedDate"] as? Date
+            it.autoClean = AutoCleanRule(tools: [.xcode], minAgeDays: 7, toolClones: ["SourcePackages"])
             items.append(it)
         }
         if !shared.isEmpty {
@@ -217,6 +222,7 @@ struct Providers {
             it.paths = shared
             it.ageMatters = false
             it.note = "module & compilation caches"
+            it.autoClean = AutoCleanRule(tools: [.xcode])
             items.append(it)
         }
         return items
@@ -252,6 +258,7 @@ struct Providers {
                 var it = item(c.path, "\(os) device support", .xcode, .safe)
                 it.project = c.name
                 it.note = "re-copied when that device reconnects"
+                it.autoClean = AutoCleanRule(tools: [.xcode])
                 items.append(it)
             }
         }
@@ -542,7 +549,9 @@ struct Providers {
         }
         let cacheDir = tmp.deletingLastPathComponent + "/C"
         for (sub, title) in [("clang", "Clang module cache"), ("com.apple.DeveloperTools", "Xcode tools cache")] where FS.isDir(cacheDir + "/" + sub) {
-            items.append(item(cacheDir + "/" + sub, title, .xcode, .safe))
+            var it = item(cacheDir + "/" + sub, title, .xcode, .safe)
+            if sub == "clang" { it.autoClean = AutoCleanRule(tools: [.xcode]) }
+            items.append(it)
         }
         return items
     }

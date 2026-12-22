@@ -8,6 +8,11 @@ let package = Package(
         .executableTarget(
             name: "SpaceGuard",
             path: "Sources/SpaceGuard"
-        )
+        ),
+        .testTarget(
+            name: "SpaceGuardTests",
+            dependencies: ["SpaceGuard"],
+            path: "Tests/SpaceGuardTests"
+        ),
     ]
 )

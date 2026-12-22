@@ -52,11 +52,26 @@ enum Nesting {
             return sum + it.bytes
         }
     }
+
+    /// Items that must survive, so a folder holding one can't be deleted without asking.
+    /// Deliberately ignores size and age: a tiny, old worktree still counts.
+    static func mustKeep(_ item: CleanItem, hidden: Set<String>) -> Bool {
+        if case .worktree = item.action { return true }
+        return item.safety == .caution || item.warning != nil || item.inUse || hidden.contains(item.id)
+    }
+
+    /// Preselected ids: recommended items, minus folders holding something that isn't itself fine to delete.
+    static func recommended(_ items: [CleanItem], containers: [String: [String]], hidden: Set<String> = []) -> Set<String> {
+        let kept = items.filter { mustKeep($0, hidden: hidden) && (!$0.isRecommended || hidden.contains($0.id)) }
+        let holdsKept = Set(kept.flatMap { containers[$0.id] ?? [] })
+        return Set(items.filter(\.isRecommended).map(\.id)).subtracting(holdsKept).subtracting(hidden)
+    }
 }
 
 final class Settings: ObservableObject {
     static let shared = Settings()
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private let secrets: SecretStore
 
     @Published var lowSpaceGB: Double { didSet { defaults.set(lowSpaceGB, forKey: "lowSpaceGB") } }
     @Published var minItemMB: Int { didSet { defaults.set(minItemMB, forKey: "minItemMB") } }
@@ -65,14 +80,50 @@ final class Settings: ObservableObject {
     @Published var extraRoots: [String] { didSet { defaults.set(extraRoots, forKey: "extraRoots") } }
     @Published var ignored: Set<String> { didSet { defaults.set(Array(ignored), forKey: "ignored") } }
 
-    init() {
-        defaults.register(defaults: ["lowSpaceGB": 20.0, "minItemMB": 50, "autoScanWhenLow": true, "notify": true])
+    /// Auto-clean runs only when space is low. Preview (the default) reports what it would delete and deletes nothing.
+    @Published var autoCleanMode: AutoCleanMode { didSet { defaults.set(autoCleanMode.rawValue, forKey: "autoCleanMode") } }
+    /// Also auto-clean `rebuildable` items idle for 21+ days. The safe tier is always included.
+    @Published var autoCleanRebuildable: Bool { didSet { defaults.set(autoCleanRebuildable, forKey: "autoCleanRebuildable") } }
+
+    @Published var ntfyEnabled: Bool { didSet { defaults.set(ntfyEnabled, forKey: "ntfyEnabled") } }
+    @Published var ntfyServer: String { didSet { defaults.set(ntfyServer, forKey: "ntfyServer") } }
+    @Published var ntfyTopic: String { didSet { defaults.set(ntfyTopic, forKey: "ntfyTopic") } }
+    @Published var ntfyToken: String { didSet { secrets.set(ntfyToken, for: "ntfyToken") } }
+
+    /// Where to publish, or nil when ntfy is off or misconfigured.
+    var ntfyConfig: NtfyConfig? {
+        guard ntfyEnabled, NtfyClient.isValidTopic(ntfyTopic) else { return nil }
+        return NtfyConfig(server: ntfyServer, topic: ntfyTopic, token: ntfyToken.isEmpty ? nil : ntfyToken)
+    }
+
+    /// On public ntfy.sh anyone who knows the topic can read it, so the default is unguessable.
+    static func randomTopic() -> String {
+        let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        return "spaceguard-" + String((0..<12).map { _ in alphabet.randomElement()! })
+    }
+
+    init(defaults: UserDefaults = .standard, secrets: SecretStore = KeychainSecrets()) {
+        self.defaults = defaults
+        self.secrets = secrets
+        defaults.register(defaults: [
+            "lowSpaceGB": 20.0, "minItemMB": 50, "autoScanWhenLow": true, "notify": true,
+            "autoCleanMode": AutoCleanMode.preview.rawValue, "autoCleanRebuildable": false,
+            "ntfyEnabled": false, "ntfyServer": "https://ntfy.sh",
+        ])
         lowSpaceGB = defaults.double(forKey: "lowSpaceGB")
         minItemMB = defaults.integer(forKey: "minItemMB")
         autoScanWhenLow = defaults.bool(forKey: "autoScanWhenLow")
         notify = defaults.bool(forKey: "notify")
         extraRoots = defaults.stringArray(forKey: "extraRoots") ?? []
         ignored = Set(defaults.stringArray(forKey: "ignored") ?? [])
+        autoCleanMode = AutoCleanMode(rawValue: defaults.string(forKey: "autoCleanMode") ?? "") ?? .preview
+        autoCleanRebuildable = defaults.bool(forKey: "autoCleanRebuildable")
+        ntfyEnabled = defaults.bool(forKey: "ntfyEnabled")
+        ntfyServer = defaults.string(forKey: "ntfyServer") ?? "https://ntfy.sh"
+        let topic = defaults.string(forKey: "ntfyTopic") ?? Settings.randomTopic()
+        defaults.set(topic, forKey: "ntfyTopic")
+        ntfyTopic = topic
+        ntfyToken = secrets.get("ntfyToken") ?? ""
     }
 }
 
@@ -152,7 +203,11 @@ final class Store: ObservableObject {
         return itemsByID.values.filter { $0.bytes >= minBytes && !settings.ignored.contains($0.id) }
     }
 
-    var recommendedIDs: Set<String> { Set(visibleItems.filter(\.isRecommended).map(\.id)) }
+    /// Looks inside every item, including ones too small to be listed.
+    var recommendedIDs: Set<String> {
+        Nesting.recommended(Array(itemsByID.values), containers: containers, hidden: settings.ignored)
+            .intersection(visibleItems.map(\.id))
+    }
 
     func bytes(of ids: Set<String>) -> Int64 {
         Nesting.bytes(ids, items: itemsByID, containers: containers)
@@ -292,8 +347,12 @@ final class Store: ObservableObject {
 
     // MARK: Cleaning
 
-    func clean() {
-        let ids = activeSelection
+    /// Cleans the selection, or `explicit` ids (auto-clean) without touching what the user has selected.
+    /// `precheck` runs right before each item is deleted; a non-nil reason skips it.
+    /// `completion` gets the outcomes and the estimated bytes freed.
+    func clean(ids explicit: Set<String>? = nil, precheck: (@Sendable (CleanItem) -> String?)? = nil,
+               completion: (([Cleaner.Outcome], Int64) -> Void)? = nil) {
+        let ids = explicit ?? activeSelection
         // Anything inside another selected item goes away with it.
         let targets = ids.compactMap { itemsByID[$0] }
             .filter { !(containers[$0.id]?.contains(where: ids.contains) ?? false) }
@@ -310,13 +369,14 @@ final class Store: ObservableObject {
         cleaning = true
         banner = "Cleaning…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let outcomes = Cleaner.shared.clean(targets) { done, count, title in
+            let outcomes = Cleaner.shared.clean(targets, precheck: precheck) { done, count, title in
                 DispatchQueue.main.async { self?.banner = "Cleaning \(done) of \(count): \(title)" }
             }
             // Worktrees that lived inside deleted folders (e.g. Claude session temp) leave stale git metadata.
             for common in worktreeRepos { Git.prune(commonDir: common) }
             DispatchQueue.main.async {
                 self?.finishClean(outcomes, ids: ids, estimate: estimate)
+                completion?(outcomes, estimate)
             }
         }
     }
@@ -337,7 +397,7 @@ final class Store: ObservableObject {
         if failures.isEmpty {
             banner = "Freed about \(Fmt.bytes(estimate)). Big folders keep erasing in the background."
         } else {
-            banner = "Cleaned \(done.count), \(failures.count) failed: \(failures[0].error ?? "unknown error")"
+            banner = "Cleaned \(done.count), \(failures.count) \(failures.allSatisfy(\.skipped) ? "skipped" : "failed"): \(failures[0].error ?? "unknown error")"
         }
         save()
         refreshDisk()

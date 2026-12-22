@@ -11,6 +11,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Unit tests
+        run: swift test
       - name: Build
         run: swift build -c release
       - name: Deletion self-test
