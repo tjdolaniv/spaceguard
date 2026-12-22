@@ -45,11 +45,12 @@ enum Nesting {
         return out
     }
 
-    static func bytes(_ ids: Set<String>, items: [String: CleanItem], containers: [String: [String]]) -> Int64 {
+    static func bytes(_ ids: Set<String>, items: [String: CleanItem], containers: [String: [String]],
+                      counting size: KeyPath<CleanItem, Int64> = \.bytes) -> Int64 {
         ids.reduce(0) { sum, id in
             guard let it = items[id] else { return sum }
             if let chain = containers[id], chain.contains(where: ids.contains) { return sum }
-            return sum + it.bytes
+            return sum + it[keyPath: size]
         }
     }
 
@@ -61,10 +62,12 @@ enum Nesting {
     }
 
     /// Preselected ids: recommended items, minus folders holding something that isn't itself fine to delete.
-    static func recommended(_ items: [CleanItem], containers: [String: [String]], hidden: Set<String> = []) -> Set<String> {
-        let kept = items.filter { mustKeep($0, hidden: hidden) && (!$0.isRecommended || hidden.contains($0.id)) }
+    /// `busy`: items whose app or tool is open.
+    static func recommended(_ items: [CleanItem], containers: [String: [String]], hidden: Set<String> = [],
+                            busy: Set<String> = []) -> Set<String> {
+        let kept = items.filter { busy.contains($0.id) || (mustKeep($0, hidden: hidden) && (!$0.isRecommended || hidden.contains($0.id))) }
         let holdsKept = Set(kept.flatMap { containers[$0.id] ?? [] })
-        return Set(items.filter(\.isRecommended).map(\.id)).subtracting(holdsKept).subtracting(hidden)
+        return Set(items.filter(\.isRecommended).map(\.id)).subtracting(holdsKept).subtracting(hidden).subtracting(busy)
     }
 }
 
@@ -134,6 +137,12 @@ final class Store: ObservableObject {
 
     @Published private(set) var total: Int64 = 0
     @Published private(set) var available: Int64 = 0
+    /// Part of `available` that macOS only frees when something needs it.
+    @Published private(set) var purgeable: Int64 = 0
+    /// Local Time Machine snapshots, which can hold on to deleted files.
+    @Published private(set) var snapshots = 0
+    /// Item id → the open app or tool using it.
+    @Published private(set) var busy: [String: String] = [:]
     @Published private(set) var itemsByID: [String: CleanItem] = [:]
     @Published private(set) var containers: [String: [String]] = [:]
     @Published var selected: Set<String> = []
@@ -147,6 +156,8 @@ final class Store: ObservableObject {
     @Published var banner: String?
 
     private var scanner: Scanner?
+    /// As of the last look at the process list.
+    private var runningTools = Set<DevTool>()
     private var progressTimer: Timer?
     private var userTouchedSelection = false
     private let pendingLock = NSLock()
@@ -200,17 +211,22 @@ final class Store: ObservableObject {
 
     var visibleItems: [CleanItem] {
         let minBytes = Int64(settings.minItemMB) * 1_000_000
-        return itemsByID.values.filter { $0.bytes >= minBytes && !settings.ignored.contains($0.id) }
+        return itemsByID.values.filter { ($0.bytes >= minBytes || $0.isIncomplete) && !settings.ignored.contains($0.id) }
     }
 
     /// Looks inside every item, including ones too small to be listed.
     var recommendedIDs: Set<String> {
-        Nesting.recommended(Array(itemsByID.values), containers: containers, hidden: settings.ignored)
+        Nesting.recommended(Array(itemsByID.values), containers: containers, hidden: settings.ignored, busy: Set(busy.keys))
             .intersection(visibleItems.map(\.id))
     }
 
     func bytes(of ids: Set<String>) -> Int64 {
         Nesting.bytes(ids, items: itemsByID, containers: containers)
+    }
+
+    /// The part of `bytes(of:)` that no other file shares.
+    func sureBytes(of ids: Set<String>) -> Int64 {
+        Nesting.bytes(ids, items: itemsByID, containers: containers, counting: \.sureBytes)
     }
 
     /// Selected ids that are still listed.
@@ -233,6 +249,29 @@ final class Store: ObservableObject {
         let s = Disk.status()
         if s.total != total { total = s.total }
         if s.available != available { available = s.available }
+        let p = max(0, s.available - Disk.statfsFree())
+        if p != purgeable { purgeable = p }
+    }
+
+    /// Notes which apps and tools are open, and counts snapshots. Cheap; runs when the panel opens and after a scan.
+    func refreshSurroundings() {
+        let apps = Running.apps()
+        updateBusy(apps: apps, tools: runningTools)   // apps are known at once, tools take a moment
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let tools = DevTool.running()
+            let count = Snapshots.count()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let tools { self.runningTools = tools }
+                self.updateBusy(apps: apps, tools: self.runningTools)
+                self.snapshots = count
+            }
+        }
+    }
+
+    private func updateBusy(apps: [Running.App], tools: Set<DevTool>) {
+        busy = Running.owners(Array(itemsByID.values), apps: apps, tools: tools)
+        if !userTouchedSelection { selected = recommendedIDs }
     }
 
     // MARK: Scanning
@@ -320,7 +359,10 @@ final class Store: ObservableObject {
         } else {
             selected = recommendedIDs
         }
-        if persist { save() }
+        if persist {
+            save()
+            refreshSurroundings()
+        }
     }
 
     // MARK: Selection
@@ -358,7 +400,7 @@ final class Store: ObservableObject {
             .filter { !(containers[$0.id]?.contains(where: ids.contains) ?? false) }
             .sorted { $0.bytes > $1.bytes }
         guard !targets.isEmpty else { return }
-        let estimate = bytes(of: ids)
+        let estimate = sureBytes(of: ids)
         // Worktrees living inside a deleted folder (e.g. Claude session temp) need `git worktree prune`.
         let deleted = targets.flatMap(\.paths)
         let worktreeRepos = Set(itemsByID.values.compactMap { item -> String? in
@@ -396,6 +438,7 @@ final class Store: ObservableObject {
         let failures = outcomes.filter { !$0.ok }
         if failures.isEmpty {
             banner = "Freed about \(Fmt.bytes(estimate)). Big folders keep erasing in the background."
+                + (snapshots > 0 ? " Time Machine snapshots may hold on to some of it for now." : "")
         } else {
             banner = "Cleaned \(done.count), \(failures.count) \(failures.allSatisfy(\.skipped) ? "skipped" : "failed"): \(failures[0].error ?? "unknown error")"
         }

@@ -17,7 +17,8 @@ enum CLI {
         let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
         let containers = Nesting.containers(items)
         let all = Nesting.bytes(Set(byID.keys), items: byID, containers: containers)
-        let recommendedIDs = Nesting.recommended(items, containers: containers)
+        let busy = Running.owners(items, apps: Running.apps(), tools: DevTool.running() ?? [])
+        let recommendedIDs = Nesting.recommended(items, containers: containers, busy: Set(busy.keys))
         let recommended = Nesting.bytes(recommendedIDs, items: byID, containers: containers)
 
         if json {
@@ -25,7 +26,7 @@ enum CLI {
                 [
                     "id": it.id, "category": it.category.rawValue, "title": it.title, "project": it.project ?? "",
                     "branch": it.branch ?? "", "agent": it.agent?.label ?? "", "path": it.primaryPath ?? "",
-                    "bytes": it.bytes, "files": it.files, "age": Fmt.age(it), "safety": it.safety.label,
+                    "bytes": it.bytes, "sureBytes": it.sureBytes, "unreadable": it.unreadable ?? 0, "openIn": busy[it.id] ?? "", "files": it.files, "age": Fmt.age(it), "safety": it.safety.label,
                     "note": it.note ?? "", "warning": it.warning ?? "", "recommended": recommendedIDs.contains(it.id),
                     "priority": (it.priority * 100).rounded() / 100,
                 ]
@@ -43,6 +44,8 @@ enum CLI {
             if let b = it.branch { label += "  ⎇ \(b)" }
             if let a = it.agent { label += "  <\(a.label)>" }
             if let w = it.warning { label += "  ⚠ \(w)" } else if let n = it.note { label += "  — \(n)" }
+            if it.isIncomplete { label += "  — couldn't read all of it" }
+            if let app = busy[it.id] { label += "  — open in \(app)" }
             let mark = recommendedIDs.contains(it.id) ? "*" : " "
             print("\(pad(String(format: "%.2f", it.priority), 6, right: true)) \(pad(Fmt.bytes(it.bytes), 9, right: true))\(mark) \(pad(Fmt.age(it), 11)) \(pad(it.safety.label, 8)) \(pad(it.category.label, 11)) \(label)")
             print("\(String(repeating: " ", count: 49))\(Fmt.path(it.primaryPath ?? ""))")
@@ -59,7 +62,7 @@ enum CLI {
         let threads = Int(ProcessInfo.processInfo.environment["SPACEGUARD_THREADS"] ?? "") ?? max(8, ProcessInfo.processInfo.activeProcessorCount * 2)
         let results = Sizer(roots: paths).run(threads: threads, qos: .userInitiated)
         for (p, r) in zip(paths, results) {
-            print("\(pad(Fmt.bytes(r.bytes), 9, right: true)) reclaimable  \(pad(Fmt.bytes(r.total), 9, right: true)) allocated  \(r.files) files  \(r.bytes / 1024) KiB  \(p)")
+            print("\(pad(Fmt.bytes(r.bytes), 9, right: true)) reclaimable  \(pad(Fmt.bytes(r.total), 9, right: true)) allocated  \(pad(Fmt.bytes(r.bytes - r.shared), 9, right: true)) unshared  \(r.files) files  \(r.bytes / 1024) KiB\(r.unreadable > 0 ? "  \(r.unreadable) unreadable" : "")  \(p)")
         }
         print("took \(Fmt.duration(Date().timeIntervalSince(t)))")
     }

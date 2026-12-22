@@ -10,6 +10,10 @@ private let kCmnError: UInt32 = 0x2000_0000
 private let kCmnReturnedAttrs: UInt32 = 0x8000_0000
 private let kFileLinkCount: UInt32 = 0x0000_0001
 private let kFileAllocSize: UInt32 = 0x0000_0004
+// Extended attributes, requested through `forkattr` with FSOPT_ATTR_CMN_EXTENDED.
+private let kExtPrivateSize: UInt32 = 0x0000_0008
+private let kExtFlags: UInt32 = 0x0000_0200
+private let kMayShareBlocks: UInt64 = 0x0000_0001
 
 struct DirEntry {
     var name: UnsafePointer<CChar>
@@ -18,6 +22,7 @@ struct DirEntry {
     var fileID: UInt64
     var links: UInt32
     var alloc: Int64      // bytes allocated on disk, all forks
+    var mayShare = false  // an APFS clone, or cloned from: some blocks may belong to other files too
 
     var isDir: Bool { type == 2 }
     var isFile: Bool { type == 1 }
@@ -30,13 +35,18 @@ final class DirReader {
     private let size: Int
     private let buffer: UnsafeMutableRawPointer
     private var request = attrlist()
+    private var extended: Bool
+    /// Entries the file system listed but couldn't describe, over the reader's lifetime.
+    private(set) var entryErrors = 0
 
     init(sizes: Bool, bufferSize: Int = 256 * 1024) {
         size = bufferSize
+        extended = sizes
         buffer = .allocate(byteCount: bufferSize, alignment: 16)
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         request.commonattr = kCmnReturnedAttrs | kCmnName | kCmnError | kCmnObjType | kCmnModTime | (sizes ? kCmnFileID : 0)
         request.fileattr = sizes ? (kFileLinkCount | kFileAllocSize) : 0
+        request.forkattr = sizes ? kExtFlags : 0
     }
 
     deinit { buffer.deallocate() }
@@ -45,9 +55,14 @@ final class DirReader {
     @discardableResult
     func forEach(fd: Int32, _ body: (DirEntry) -> Void) -> Bool {
         while true {
-            let count = getattrlistbulk(fd, &request, buffer, size, 0)
+            let count = getattrlistbulk(fd, &request, buffer, size, extended ? 0x20 : 0)   // FSOPT_ATTR_CMN_EXTENDED
             if count < 0 {
                 if errno == EINTR { continue }
+                if errno == EINVAL, extended {   // not on this file system: do without
+                    extended = false
+                    request.forkattr = 0
+                    continue
+                }
                 return false
             }
             if count == 0 { return true }
@@ -57,6 +72,7 @@ final class DirReader {
                 // attribute_set_t: commonattr, volattr, dirattr, fileattr, forkattr
                 let common = entry.loadUnaligned(fromByteOffset: 4, as: UInt32.self)
                 let file = entry.loadUnaligned(fromByteOffset: 16, as: UInt32.self)
+                let ext = extended ? entry.loadUnaligned(fromByteOffset: 20, as: UInt32.self) : 0
                 var field = entry + 24
                 var error: UInt32 = 0
                 var name: UnsafePointer<CChar>?
@@ -90,8 +106,13 @@ final class DirReader {
                     alloc = field.loadUnaligned(as: Int64.self)
                     field += 8
                 }
+                var flags: UInt64 = 0
+                if ext & kExtFlags != 0 { flags = field.loadUnaligned(as: UInt64.self) }
                 if error == 0, let name {
-                    body(DirEntry(name: name, type: type, mtime: mtime, fileID: fileID, links: links, alloc: alloc))
+                    body(DirEntry(name: name, type: type, mtime: mtime, fileID: fileID, links: links, alloc: alloc,
+                                  mayShare: flags & kMayShareBlocks != 0))
+                } else {
+                    entryErrors += 1
                 }
                 entry += length
             }
@@ -104,6 +125,25 @@ final class DirReader {
         guard fd >= 0 else { return false }
         defer { close(fd) }
         return forEach(fd: fd, body)
+    }
+}
+
+enum CloneInfo {
+    /// Bytes of a file in `dir` that no clone or snapshot shares, i.e. freed at once if it's deleted.
+    /// nil if the file system can't say.
+    static func privateBytes(dir: Int32, name: UnsafePointer<CChar>) -> Int64? {
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.commonattr = kCmnReturnedAttrs
+        request.forkattr = kExtPrivateSize
+        // length, attribute_set_t (5 × UInt32), off_t
+        return withUnsafeTemporaryAllocation(byteCount: 32, alignment: 8) { buffer -> Int64? in
+            guard getattrlistat(dir, name, &request, buffer.baseAddress!, 32, 0x21) == 0,   // no-follow, extended
+                  buffer.loadUnaligned(fromByteOffset: 0, as: UInt32.self) >= 32,
+                  buffer.loadUnaligned(fromByteOffset: 20, as: UInt32.self) & kExtPrivateSize != 0 else { return nil }
+            let value = buffer.loadUnaligned(fromByteOffset: 24, as: Int64.self)
+            return value >= 0 ? value : nil
+        }
     }
 }
 
@@ -168,12 +208,18 @@ struct SizeResult: Sendable {
     var files: Int = 0
     /// Newest mtime in the tree (unix seconds).
     var newest: Int = 0
+    /// Part of `bytes` that other files may share (APFS clones), so deleting might not free it.
+    var shared: Int64 = 0
+    /// Folders and entries that couldn't be read, so the sizes are too low.
+    var unreadable: Int = 0
 
     mutating func add(_ o: SizeResult) {
         bytes += o.bytes
         total += o.total
         files += o.files
         newest = max(newest, o.newest)
+        shared += o.shared
+        unreadable += o.unreadable
     }
 }
 
@@ -189,6 +235,7 @@ final class Sizer: @unchecked Sendable {
         var need: UInt32
         var seen: UInt32
         let size: Int64
+        let shared: Int64
     }
 
     let roots: [String]
@@ -260,10 +307,12 @@ final class Sizer: @unchecked Sendable {
     private func process(_ job: Job, _ reader: DirReader, _ children: inout [Job], _ onRoot: ((Int, SizeResult) -> Void)?) {
         let r = Int(job.root)
         var local = SizeResult()
-        var hard: [(UInt64, UInt32, Int64)] = []
+        var hard: [(UInt64, UInt32, Int64, Int64)] = []
         if !cancelled {
             let fd = open(job.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            if fd >= 0 {
+            if fd < 0 {
+                if errno != ENOENT { local.unreadable += 1 }   // gone is fine, forbidden isn't
+            } else {
                 var st = stat()
                 if fstat(fd, &st) == 0, st.st_dev == devs[r] {
                     let own = Int64(st.st_blocks) * 512
@@ -271,7 +320,8 @@ final class Sizer: @unchecked Sendable {
                     local.total = own
                     local.newest = st.st_mtimespec.tv_sec
                     let base = job.path
-                    reader.forEach(fd: fd) { e in
+                    let errorsBefore = reader.entryErrors
+                    let complete = reader.forEach(fd: fd) { e in
                         if e.isDir {
                             let child = base + "/" + e.nameString
                             if rootIndex[child] == nil {   // nested roots are measured on their own
@@ -280,14 +330,19 @@ final class Sizer: @unchecked Sendable {
                         } else {
                             local.files += 1
                             if e.mtime > local.newest { local.newest = e.mtime }
+                            // Only clones cost an extra call; ordinary files are private by definition.
+                            let shared = e.mayShare && e.alloc > 0
+                                ? max(0, e.alloc - (CloneInfo.privateBytes(dir: fd, name: e.name) ?? 0)) : 0
                             if e.links > 1 {
-                                hard.append((e.fileID, e.links, e.alloc))
+                                hard.append((e.fileID, e.links, e.alloc, shared))
                             } else {
                                 local.bytes += e.alloc
                                 local.total += e.alloc
+                                local.shared += shared
                             }
                         }
                     }
+                    local.unreadable += reader.entryErrors - errorsBefore + (complete ? 0 : 1)
                 }
                 close(fd)
             }
@@ -296,19 +351,22 @@ final class Sizer: @unchecked Sendable {
         lock.lock()
         var res = results[r]
         res.add(local)
-        for (id, need, size) in hard {
+        for (id, need, size, shared) in hard {
             if var l = links[r][id] {
                 l.seen += 1
                 links[r][id] = l
             } else {
-                links[r][id] = Link(need: need, seen: 1, size: size)
+                links[r][id] = Link(need: need, seen: 1, size: size, shared: shared)
                 res.total += size
             }
         }
         pending[r] += children.count - 1
         let done = pending[r] == 0
         if done {
-            for l in links[r].values where l.seen >= l.need { res.bytes += l.size }
+            for l in links[r].values where l.seen >= l.need {
+                res.bytes += l.size
+                res.shared += l.shared
+            }
             links[r] = [:]
         }
         results[r] = res

@@ -96,8 +96,9 @@ final class Scanner: @unchecked Sendable {
         emit(checks.indices.map { items[$0] })
         timing.total = Date().timeIntervalSince(t0)
         phase = "Done"
+        // Unreadable folders look small but may not be.
         // Worktrees stay however small they are, so folders containing one are known to.
-        return items.filter { $0.bytes >= 1_000_000 || $0.category == .worktree }
+        return items.filter { $0.bytes >= 1_000_000 || $0.category == .worktree || $0.isIncomplete }
     }
 
     static func isInBackup(_ path: String) -> Bool {
@@ -255,12 +256,18 @@ final class Scanner: @unchecked Sendable {
     static func finalize(_ it: inout CleanItem, _ r: SizeResult) {
         it.bytes = r.bytes
         it.files = r.files
+        it.sharedBytes = r.shared
+        it.unreadable = r.unreadable
         it.sized = true
         let content = FS.date(r.newest)
         it.lastUsed = it.useContentAge ? [it.activity, content].compactMap { $0 }.max() : (it.activity ?? content)
         if r.total - r.bytes > 100_000_000 && r.bytes < r.total / 2 {
             let shared = "\(Fmt.bytes(r.total - r.bytes)) more is hard-linked elsewhere"
             it.note = it.note.map { "\($0) · \(shared)" } ?? shared
+        }
+        if r.shared > 100_000_000 && r.shared > r.bytes / 4 {
+            let clones = "frees at least \(Fmt.bytes(it.sureBytes)), the rest may be shared"
+            it.note = it.note.map { "\(clones) · \($0)" } ?? clones
         }
     }
 
@@ -340,6 +347,8 @@ final class SizeCache: @unchecked Sendable {
         var rootMtime: Int
         var nested: [String]
         var measuredAt: Double
+        /// nil in caches written before clones were measured.
+        var shared: Int64?
     }
 
     static let url = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Caches/SpaceGuard/size-cache.json")
@@ -359,12 +368,12 @@ final class SizeCache: @unchecked Sendable {
         let now = Date().timeIntervalSince1970
         var out: [Int: SizeResult] = [:]
         for (i, path) in roots.enumerated() {
-            guard let e = entries[path],
+            guard let e = entries[path], let shared = e.shared,
                   now - e.measuredAt < SizeCache.maxAge,
                   now - TimeInterval(e.newest) > SizeCache.quiet,
                   e.nested == nested[i].sorted(),
                   e.rootMtime == FS.mtime(path), e.rootMtime > 0 else { continue }
-            out[i] = SizeResult(bytes: e.bytes, total: e.total, files: e.files, newest: e.newest)
+            out[i] = SizeResult(bytes: e.bytes, total: e.total, files: e.files, newest: e.newest, shared: shared)
         }
         return out
     }
@@ -377,8 +386,9 @@ final class SizeCache: @unchecked Sendable {
                 fresh[path] = old
             } else {
                 let r = raw[i]
+                if r.unreadable > 0 { continue }   // look again next time
                 fresh[path] = Entry(bytes: r.bytes, total: r.total, files: r.files, newest: r.newest, rootMtime: mtimes[i],
-                                    nested: nested[i].sorted(), measuredAt: now)
+                                    nested: nested[i].sorted(), measuredAt: now, shared: r.shared)
             }
         }
         entries = fresh

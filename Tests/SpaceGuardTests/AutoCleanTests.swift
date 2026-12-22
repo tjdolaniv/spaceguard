@@ -145,6 +145,19 @@ final class AutoCleanTests: XCTestCase {
         XCTAssertEqual(recommended(nest(item("h", paths: [base + "/outer/h"])), hidden: ["h"]), ["ok"])
     }
 
+    func testCachesOfOpenAppsAreNotPreselected() {
+        let items = nest(item("in", paths: [base + "/outer/in"]))
+        let busy = Nesting.recommended(items, containers: Nesting.containers(items), busy: ["in"])
+        XCTAssertEqual(busy, ["ok"], "nor is a folder holding one")
+    }
+
+    func testIncompleteItemsAreNeitherPreselectedNorAutoCleaned() {
+        var blocked = item("blocked", gb: 5)
+        blocked.unreadable = 1
+        XCTAssertEqual(recommended([blocked, item("ok")]), ["ok"])
+        XCTAssertEqual(pick([blocked, item("ok")]), ["ok"])
+    }
+
     func testScratchFoldersAreNotPreselected() {
         let items = [item("tmp", .temp, paths: ["/private/tmp/x"]), item("claude", .ai, paths: ["/private/tmp/claude-501/p/s"]), item("ok")]
         XCTAssertEqual(recommended(items), ["ok"])
@@ -162,6 +175,15 @@ final class AutoCleanTests: XCTestCase {
         XCTAssertEqual(pick(items, need: 10 * GB), ["big"])
         XCTAssertEqual(pick(items, need: 11 * GB), ["big", "mid"])
         XCTAssertEqual(pick(items, need: 16 * GB), ["big", "mid", "small"])
+    }
+
+    func testOnlySpaceThatIsSurelyFreedCountsTowardsTheNeed() {
+        var cloned = item("cloned", gb: 10)
+        cloned.sharedBytes = 8 * GB
+        XCTAssertEqual(cloned.sureBytes, 2 * GB)
+        XCTAssertEqual(pick([cloned, item("plain", gb: 1)], need: 3 * GB), ["cloned", "plain"])
+        cloned.sharedBytes = 10 * GB
+        XCTAssertEqual(pick([cloned, item("plain", gb: 1)]), ["plain"], "frees nothing for certain")
     }
 
     func testPerRunCapSkipsItemsThatWouldExceedIt() {

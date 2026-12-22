@@ -9,12 +9,37 @@
   the gigabytes your dev tools and coding agents left behind and offers to clean them up.
 </p>
 
+> [!NOTE]
+> **This is a fork of [mkrn/spaceguard](https://github.com/mkrn/spaceguard).** It adds two main features:
+>
+> - **Phone alerts through [ntfy](https://ntfy.sh)** when disk space runs low.
+> - **Safe auto-clean:** it frees space by itself when the disk runs low, using only a short list of caches
+>   that tools rebuild on their own. It starts in Preview mode, which deletes nothing.
+>
+> There is no DMG for the fork yet, so you [build it yourself](#install). [All changes in this fork](#what-this-fork-adds).
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
     <img src="docs/screenshot-light.png" width="470" alt="SpaceGuard's panel listing a never-used simulator runtime, the npm cache, Claude and Codex worktrees with their branches, and old Android NDKs">
   </picture>
 </p>
+
+## What this fork adds
+
+Compared with [mkrn/spaceguard](https://github.com/mkrn/spaceguard):
+
+- **Phone alerts through [ntfy](https://ntfy.sh).** Low-space and auto-clean alerts can go to your phone
+  as well as the macOS banner. Off by default. See [Phone alerts](#phone-alerts-ntfy).
+- **Auto-clean when space runs low.** It starts in **Preview**, which deletes nothing, and works from a
+  short allowlist of caches, with a last check right before each deletion. See [Auto-clean](#auto-clean).
+- **Honest sizes.** Caches that share blocks with other folders through APFS clones (uv, Bun, pnpm) say
+  "frees at least …", and ranking and auto-clean go by that smaller figure.
+- **Unreadable folders are counted**, not skipped silently. They are never preselected or auto-cleaned.
+- **Caches in use.** Items whose app or tool is open get an "open" tag and aren't preselected.
+- **Purgeable space and local Time Machine snapshots** are shown under the disk bar, to explain why
+  cleaned space may not show up right away. Snapshots are only counted, never deleted.
+- **Unit tests.** `swift test` runs the selection, ntfy, settings and sizing tests, and CI runs them too.
 
 ## Why
 
@@ -29,7 +54,7 @@ how long it has sat untouched. The list is ranked so the big, stale, safe-to-del
 
 - **Watches free space from the menu bar.** The menu bar shows how much space is left, like `117GB`,
   in orange, then red, as the disk fills. When space drops below your threshold, you get a
-  notification saying how much can be reclaimed.
+  notification saying how much can be reclaimed, and optionally a push to your phone through ntfy.
 - **Knows where dev junk lives.** It covers 100+ cache locations and build-artifact types across
   Xcode, simulators, Android, Node, Python, Rust, Go, JVM, Ruby, Flutter, Homebrew, Docker, editors
   and AI tools, plus the build output inside your own projects.
@@ -44,7 +69,8 @@ how long it has sat untouched. The list is ranked so the big, stale, safe-to-del
   and results fill in as they're measured.
 - **Light.** It's a ~2 MB native Swift/SwiftUI app with no dependencies, using 20–40 MB of RAM. When
   idle, it only checks free space once a minute.
-- **Private.** No network access and no analytics. It reads file metadata and nothing leaves your Mac.
+- **Private.** No analytics. It reads file metadata, and nothing leaves your Mac unless you turn on ntfy
+  alerts, which send only sizes and categories, never paths or project names.
 
 ## What it finds
 
@@ -62,31 +88,37 @@ how long it has sat untouched. The list is ranked so the big, stale, safe-to-del
 
 ## Install
 
-**[⬇ Download SpaceGuard.dmg](https://github.com/mkrn/spaceguard/releases/latest/download/SpaceGuard.dmg)**
-It runs on macOS 14 or later, on Apple silicon or Intel.
+SpaceGuard runs on macOS 14 or later, on Apple silicon or Intel.
 
-Open the DMG, drag SpaceGuard into Applications and launch it. Your free space, like `117GB`, appears
-in the menu bar; click it to open the panel. The app is signed with a Developer ID and notarized by Apple, so it opens without Gatekeeper warnings.
-To keep it running, turn on **Launch at login** in the gear menu.
+### This fork: build it yourself
 
-### Build from source
-
-Requires Xcode 15 or later (or a Swift 5.9+ toolchain).
+There is no DMG for this fork yet, so the ntfy alerts, auto-clean and the other changes above are only
+available by building from source. You need Xcode 15 or later (or a Swift 5.9+ toolchain).
 
 ```bash
-git clone https://github.com/mkrn/spaceguard.git
+git clone https://github.com/tjdolaniv/spaceguard.git
 cd spaceguard
 ./build.sh --install
 ```
 
 This builds a release binary, wraps it into `SpaceGuard.app`, signs it, copies it to
-`/Applications` (or `~/Applications`) and launches it.
+`/Applications` (or `~/Applications`) and launches it. Your free space, like `117GB`, appears in the
+menu bar; click it to open the panel. To keep it running, turn on **Launch at login** in the gear menu.
 
 > [!NOTE]
 > macOS refuses notification permission to ad-hoc-signed apps. `build.sh` therefore signs with the
 > first "Apple Development" identity in your keychain. A free Apple developer account gets you one
 > through Xcode › Settings › Accounts. Set `SIGN_IDENTITY` to pick a different one. Without an
 > identity everything still works except notifications.
+
+### The original version: download the DMG
+
+If you don't need this fork's changes, download the upstream app:
+
+**[⬇ Download SpaceGuard.dmg (upstream, without this fork's changes)](https://github.com/mkrn/spaceguard/releases/latest/download/SpaceGuard.dmg)**
+
+Open the DMG, drag SpaceGuard into Applications and launch it. It is signed with a Developer ID and
+notarized by Apple, so it opens without Gatekeeper warnings.
 
 ## Releasing
 
@@ -100,6 +132,9 @@ of [`release.sh`](release.sh).
 - **Age** is the latest of: file modification times inside the item, git activity for projects and
   worktrees (HEAD, index and reflog), and `simctl`'s `lastUsedAt` / `lastBootedAt`. For DerivedData
   it also uses Xcode's `LastAccessedDate`.
+- **Size** is what deleting frees. Hard-linked files count only if every link is inside. Files cloned by APFS
+  (uv, Bun and pnpm do this) can share blocks with copies elsewhere, so when that matters the item says
+  "frees at least …", and priority goes by that figure.
 - **Priority** is size, weighted by staleness and safety. Global download caches (npm, Yarn,
   Gradle, CocoaPods…) count as stale whatever their age: a fresh npm cache is just as disposable.
 - **Recommended** (preselected) means:
@@ -111,8 +146,20 @@ of [`release.sh`](release.sh).
   - the version in use (nvm default, newest NDK, active Claude Code, a booted simulator),
   - anything inside a backup folder,
   - worktrees with uncommitted changes or commits that aren't on any branch,
+  - caches whose app or tool is open,
+  - folders that couldn't be read completely,
   - folders containing any of the above, or something you've hidden,
   - scratch folders in `/private/tmp`, including Claude Code session temp.
+
+## Phone alerts (ntfy)
+
+In Settings, turn on ntfy and pick a server and topic. The server defaults to `https://ntfy.sh`; a
+self-hosted server works too, over HTTPS or HTTP. Subscribe to the same topic in the ntfy app on your
+phone, then use **Send Test** to check it.
+
+- On public ntfy.sh anyone who knows a topic can read it, so the topic starts as a random string.
+- An optional access token, for servers that require one, is kept in the Keychain.
+- Alerts carry sizes and categories only, never paths or project names.
 
 ## Auto-clean
 
@@ -142,6 +189,8 @@ themselves). If any check fails or can't be done, the folder is left alone. Ever
   - simulator runtimes and devices → `xcrun simctl`
   - old Homebrew versions → `brew cleanup`
   - Docker → `docker system prune -af`
+- Local Time Machine snapshots can hold on to deleted files until macOS drops them. The panel shows how many
+  there are; SpaceGuard never deletes snapshots.
 - Guard rails: SpaceGuard never deletes anything outside your home folder and temp folders. It never
   deletes a main git repository. It never deletes top-level or shared folders such as
   `~/Library/Caches` itself.
@@ -173,7 +222,7 @@ These numbers are from a Mac with about 9 million files in dev caches and projec
 Issues and pull requests are welcome, especially new cache locations and artifact rules. They live in
 [`Providers.swift`](Sources/SpaceGuard/Providers.swift) and
 [`Discovery.swift`](Sources/SpaceGuard/Discovery.swift). If you change anything that deletes, run
-`--self-test` before opening a PR.
+`swift test` and `--self-test` before opening a PR.
 
 ## License
 

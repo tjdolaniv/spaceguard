@@ -136,6 +136,13 @@ struct PanelView: View {
                 iconButton("power", help: "Quit SpaceGuard") { NSApp.terminate(nil) }
             }
             UsageBar(fraction: store.total > 0 ? 1 - Double(store.available) / Double(store.total) : 0, color: levelColor)
+            if let held = heldText {
+                Text(held)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help("macOS frees purgeable space by itself when something needs it. Local Time Machine snapshots keep recently deleted files until macOS removes the snapshot, so cleaned space can take a while to show up.")
+            }
             if store.scanning {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -151,6 +158,14 @@ struct PanelView: View {
             }
         }
         .padding(14)
+    }
+
+    /// Why free space may not match what was just deleted.
+    private var heldText: String? {
+        var parts: [String] = []
+        if store.purgeable >= 1_000_000_000 { parts.append("Includes \(Fmt.bytes(store.purgeable)) purgeable") }
+        if store.snapshots > 0 { parts.append("\(store.snapshots) Time Machine snapshot\(store.snapshots == 1 ? "" : "s") may hold deleted files") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var subtitle: String {
@@ -248,7 +263,7 @@ struct PanelView: View {
         return ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(rows) { item in
-                    ItemRow(item: item, selected: store.selected.contains(item.id), covered: store.isCovered(item.id)) {
+                    ItemRow(item: item, openIn: store.busy[item.id], selected: store.selected.contains(item.id), covered: store.isCovered(item.id)) {
                         store.toggle(item.id)
                     }
                     .contextMenu { menu(for: item) }
@@ -322,8 +337,11 @@ struct PanelView: View {
         let items = selection.compactMap { store.itemsByID[$0] }
         let review = items.filter { $0.safety == .caution || $0.warning != nil }
         let dirty = items.filter { $0.warning != nil }
+        let open = Set(items.compactMap { store.busy[$0.id] }).sorted()
+        let sure = store.sureBytes(of: selection)
+        let frees = sure < bytes / 10 * 9 ? "between \(Fmt.bytes(sure)) and \(Fmt.bytes(bytes))" : "about \(Fmt.bytes(bytes))"
         return VStack(alignment: .leading, spacing: 6) {
-            Text("Delete \(items.count) item\(items.count == 1 ? "" : "s") and free about \(Fmt.bytes(bytes))?")
+            Text("Delete \(items.count) item\(items.count == 1 ? "" : "s") and free \(frees)?")
                 .font(.system(size: 13, weight: .semibold))
             if !dirty.isEmpty {
                 Label("\(dirty.count) with uncommitted or unreachable work: \(dirty.prefix(3).map(\.title).joined(separator: ", "))",
@@ -333,6 +351,11 @@ struct PanelView: View {
             } else if !review.isEmpty {
                 Label("Includes \(review.count) item\(review.count == 1 ? "" : "s") marked review: \(review.prefix(3).map(\.title).joined(separator: ", "))",
                       systemImage: "eye")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+            }
+            if !open.isEmpty {
+                Label("Still open: \(open.prefix(3).joined(separator: ", ")). Quit first to be safe.", systemImage: "app.badge")
                     .font(.system(size: 11))
                     .foregroundStyle(.orange)
             }
@@ -410,6 +433,8 @@ struct Tag: View {
 
 struct ItemRow: View {
     let item: CleanItem
+    /// The open app or tool using it.
+    let openIn: String?
     let selected: Bool
     let covered: Bool
     let toggle: () -> Void
@@ -435,6 +460,9 @@ struct ItemRow: View {
                         .lineLimit(1)
                     if let agent = item.agent { Tag(text: agent.label, color: agent.tint) }
                     if item.inUse { Tag(text: "in use", color: .blue) }
+                    if let openIn {
+                        Tag(text: "open", color: .blue).help("\(openIn) is running. Quit it before cleaning this.")
+                    }
                 }
                 meta
                     .font(.system(size: 11))
@@ -481,6 +509,7 @@ struct ItemRow: View {
             let old = item.neverUsed || item.effectiveAge > 90
             parts.append(Text(age).foregroundColor(old ? .orange : .secondary))
         }
+        if item.isIncomplete { parts.append(Text("couldn't read all of it").foregroundColor(.orange)) }
         if let warning = item.warning {
             parts.append((Text(Image(systemName: "exclamationmark.triangle.fill")) + Text(" " + warning)).foregroundColor(.orange))
         } else if let note = item.note {
