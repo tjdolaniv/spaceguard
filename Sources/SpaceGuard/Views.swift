@@ -655,7 +655,7 @@ struct SettingsView: View {
         ntfySending = true
         ntfyStatus = nil
         Task {
-            let result = await NtfyClient().send(Alert(title: "SpaceGuard test", body: "Alerts from this Mac will arrive here.", priority: 3, tags: ["white_check_mark"]), to: config)
+            let result = await NtfyClient().send(Alerts.test(), to: config)
             ntfySending = false
             switch result {
             case .success: ntfyStatus = ("Sent", true)

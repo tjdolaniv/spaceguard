@@ -70,7 +70,7 @@ how long it has sat untouched. The list is ranked so the big, stale, safe-to-del
 - **Light.** It's a ~2 MB native Swift/SwiftUI app with no dependencies, using 20–40 MB of RAM. When
   idle, it only checks free space once a minute.
 - **Private.** No analytics. It reads file metadata, and nothing leaves your Mac unless you turn on ntfy
-  alerts, which send only sizes and categories, never paths or project names.
+  alerts, which send only sizes, categories and this Mac's short hostname, never paths or project names.
 
 ## What it finds
 
@@ -159,7 +159,8 @@ phone, then use **Send Test** to check it.
 
 - On public ntfy.sh anyone who knows a topic can read it, so the topic starts as a random string.
 - An optional access token, for servers that require one, is kept in the Keychain.
-- Alerts carry sizes and categories only, never paths or project names.
+- Alerts carry sizes and categories only, never paths or project names. Titles name the Mac by its short
+  hostname, like "Disk space low on macmini: 14.2 GB left", so alerts from several Macs can be told apart.
 
 ## Auto-clean
 

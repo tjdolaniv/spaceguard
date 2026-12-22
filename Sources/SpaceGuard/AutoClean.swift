@@ -117,11 +117,18 @@ enum AuditLog {
 }
 
 /// Alert wording, shared by the macOS banner and ntfy. Never includes paths or project names.
+/// Titles name the Mac (its short host name, like "macmini") so alerts from several Macs can be told apart.
 enum Alerts {
-    static func lowSpace(level: DiskLevel, available: Int64, recommended: Int64) -> Alert {
+    /// " on macmini", or nothing when there is no name.
+    private static func on(_ device: String) -> String {
+        let name = device.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "" : " on \(name)"
+    }
+
+    static func lowSpace(level: DiskLevel, available: Int64, recommended: Int64, device: String = Device.name) -> Alert {
         let critical = level == .critical
         return Alert(
-            title: critical ? "Disk almost full: \(Fmt.bytes(available)) left" : "Disk space low: \(Fmt.bytes(available)) left",
+            title: (critical ? "Disk almost full" : "Disk space low") + "\(on(device)): \(Fmt.bytes(available)) left",
             body: recommended > 0
                 ? "SpaceGuard found \(Fmt.bytes(recommended)) of stale dev caches that are safe to clean. Click to review."
                 : "Click to see which dev caches are taking space.",
@@ -129,17 +136,24 @@ enum Alerts {
             tags: [critical ? "rotating_light" : "warning"])
     }
 
-    static func preview(items: [CleanItem], freed: Int64, available: Int64) -> Alert {
-        Alert(title: "Would free \(Fmt.bytes(freed)) (\(Fmt.bytes(available)) left)",
+    static func preview(items: [CleanItem], freed: Int64, available: Int64, device: String = Device.name) -> Alert {
+        Alert(title: "Would free \(Fmt.bytes(freed))\(on(device)) (\(Fmt.bytes(available)) left)",
               body: "Auto-clean is in preview mode, so nothing was deleted. Found: \(summary(items)). Set Auto-clean to Automatic in SpaceGuard settings to delete these.",
               priority: 3, tags: ["eyes"])
     }
 
     /// `items` are the ones actually removed.
-    static func cleaned(items: [CleanItem], freed: Int64, failures: Int) -> Alert {
-        Alert(title: "Freed about \(Fmt.bytes(freed))",
+    static func cleaned(items: [CleanItem], freed: Int64, failures: Int, device: String = Device.name) -> Alert {
+        Alert(title: "Freed about \(Fmt.bytes(freed))\(on(device))",
               body: "Auto-clean removed: \(summary(items))." + (failures > 0 ? " \(failures) failed." : ""),
               priority: 3, tags: [failures > 0 ? "warning" : "broom"])
+    }
+
+    /// Sent by the Send Test button in Settings.
+    static func test(device: String = Device.name) -> Alert {
+        let name = device.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Alert(title: name.isEmpty ? "SpaceGuard test" : "SpaceGuard test from \(name)",
+                     body: "Alerts from this Mac will arrive here.", priority: 3, tags: ["white_check_mark"])
     }
 
     /// "Xcode 8.1 GB, Node 4.2 GB" (three largest categories).
