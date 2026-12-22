@@ -144,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 if let why { refused(item, why) } else { ok.append(item) }
             }
             guard !ok.isEmpty else { return }
-            let freed = ok.reduce(0) { $0 + $1.bytes }
+            let freed = ok.reduce(0) { $0 + $1.sureBytes }
             AuditLog.append(["preview: would free \(Fmt.bytes(freed)):"] + ok.flatMap(\.paths).map { "  would clean \(Fmt.path($0))" })
             deliver(Alerts.preview(items: ok, freed: freed, available: available), id: "auto-clean")
             return
@@ -160,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 let cleaned = outcomes.filter(\.ok).compactMap { byID[$0.id] }
                 AuditLog.append(["auto-clean: done, \(cleaned.count) cleaned, \(failed.count) failed"])
                 guard !cleaned.isEmpty else { return }
-                self.deliver(Alerts.cleaned(items: cleaned, freed: cleaned.reduce(0) { $0 + $1.bytes }, failures: failed.count), id: "auto-clean")
+                self.deliver(Alerts.cleaned(items: cleaned, freed: cleaned.reduce(0) { $0 + $1.sureBytes }, failures: failed.count), id: "auto-clean")
             }
         }
     }
@@ -232,6 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func showPopover() {
         guard let button = statusItem.button else { return }
         store.refreshDisk()
+        store.refreshSurroundings()
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()

@@ -63,7 +63,7 @@ enum AutoClean {
     }
 
     static func isEligible(_ item: CleanItem, policy: AutoCleanPolicy) -> Bool {
-        guard let rule = item.autoClean, item.sized, item.bytes >= policy.minItemBytes,
+        guard let rule = item.autoClean, item.sized, item.sureBytes >= policy.minItemBytes, !item.isIncomplete,
               !Nesting.mustKeep(item, hidden: policy.ignored), !policy.refused.contains(item.id),
               rule.tools.isDisjoint(with: policy.runningTools),
               rule.optIn ? policy.includeRebuildable : item.safety == .safe,
@@ -87,7 +87,7 @@ enum AutoClean {
         }
         var chosen: [String] = []
         for item in candidates.sorted(by: { $0.priority > $1.priority }) {
-            if Nesting.bytes(Set(chosen), items: byID, containers: containers) >= need { break }
+            if Nesting.bytes(Set(chosen), items: byID, containers: containers, counting: \.sureBytes) >= need { break }
             let trial = Set(chosen + [item.id])
             if Nesting.bytes(trial, items: byID, containers: containers) > policy.maxBytesPerRun { continue }
             chosen.append(item.id)
@@ -145,7 +145,7 @@ enum Alerts {
     /// "Xcode 8.1 GB, Node 4.2 GB" (three largest categories).
     private static func summary(_ items: [CleanItem]) -> String {
         var sums: [Category: Int64] = [:]
-        for i in items { sums[i.category, default: 0] += i.bytes }
+        for i in items { sums[i.category, default: 0] += i.sureBytes }
         let top = sums.sorted { $0.value > $1.value }
         var parts = top.prefix(3).map { "\($0.key.label) \(Fmt.bytes($0.value))" }
         if top.count > 3 { parts.append("+\(top.count - 3) more") }

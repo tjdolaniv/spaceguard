@@ -131,6 +131,10 @@ struct CleanItem: Identifiable, Sendable, Codable {
     /// Bytes freed by deleting (hard links shared with the outside are not counted).
     var bytes: Int64 = 0
     var files: Int = 0
+    /// Part of `bytes` that APFS clones elsewhere may still hold on to after deleting.
+    var sharedBytes: Int64? = nil
+    /// Folders inside that couldn't be read. nil or 0 = everything was measured.
+    var unreadable: Int? = nil
     /// Age hint from metadata (git activity, simctl, Xcode). Combined with file mtimes when `useContentAge`.
     var activity: Date? = nil
     var lastUsed: Date? = nil
@@ -148,6 +152,10 @@ struct CleanItem: Identifiable, Sendable, Codable {
     /// Set only for the few caches auto-clean may delete on its own. nil = only ever by hand.
     var autoClean: AutoCleanRule? = nil
 
+    /// Freed for certain; `bytes` is the most it can be.
+    var sureBytes: Int64 { bytes - min(bytes, sharedBytes ?? 0) }
+    var isIncomplete: Bool { (unreadable ?? 0) > 0 }
+
     var primaryPath: String? { paths.first ?? displayPath }
 
     var ageDays: Double? {
@@ -159,7 +167,7 @@ struct CleanItem: Identifiable, Sendable, Codable {
 
     /// Higher = better candidate. Size weighted by staleness and how safe it is to delete.
     var priority: Double {
-        let gb = Double(bytes) / 1_000_000_000
+        let gb = Double(sureBytes) / 1_000_000_000
         let staleness = log2(1 + effectiveAge / 7)   // 0 today, 1 at a week, 4 at ~3.5 months
         let ageFactor: Double
         if !ageMatters { ageFactor = 1.6 }
@@ -177,7 +185,7 @@ struct CleanItem: Identifiable, Sendable, Codable {
 
     /// Judges this item alone. For preselection use `Nesting.recommended`, which also looks at what's inside.
     var isRecommended: Bool {
-        guard sized, bytes >= 20_000_000, warning == nil, !inUse, !isScratch else { return false }
+        guard sized, sureBytes >= 20_000_000, warning == nil, !inUse, !isScratch, !isIncomplete else { return false }
         switch safety {
         case .safe: return !ageMatters || effectiveAge >= 2
         case .rebuildable: return effectiveAge >= 21

@@ -100,6 +100,9 @@ of [`release.sh`](release.sh).
 - **Age** is the latest of: file modification times inside the item, git activity for projects and
   worktrees (HEAD, index and reflog), and `simctl`'s `lastUsedAt` / `lastBootedAt`. For DerivedData
   it also uses Xcode's `LastAccessedDate`.
+- **Size** is what deleting frees. Hard-linked files count only if every link is inside. Files cloned by APFS
+  (uv, Bun and pnpm do this) can share blocks with copies elsewhere, so when that matters the item says
+  "frees at least …", and priority goes by that figure.
 - **Priority** is size, weighted by staleness and safety. Global download caches (npm, Yarn,
   Gradle, CocoaPods…) count as stale whatever their age: a fresh npm cache is just as disposable.
 - **Recommended** (preselected) means:
@@ -111,6 +114,8 @@ of [`release.sh`](release.sh).
   - the version in use (nvm default, newest NDK, active Claude Code, a booted simulator),
   - anything inside a backup folder,
   - worktrees with uncommitted changes or commits that aren't on any branch,
+  - caches whose app or tool is open,
+  - folders that couldn't be read completely,
   - folders containing any of the above, or something you've hidden,
   - scratch folders in `/private/tmp`, including Claude Code session temp.
 
@@ -142,6 +147,8 @@ themselves). If any check fails or can't be done, the folder is left alone. Ever
   - simulator runtimes and devices → `xcrun simctl`
   - old Homebrew versions → `brew cleanup`
   - Docker → `docker system prune -af`
+- Local Time Machine snapshots can hold on to deleted files until macOS drops them. The panel shows how many
+  there are; SpaceGuard never deletes snapshots.
 - Guard rails: SpaceGuard never deletes anything outside your home folder and temp folders. It never
   deletes a main git repository. It never deletes top-level or shared folders such as
   `~/Library/Caches` itself.
