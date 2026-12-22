@@ -52,6 +52,20 @@ enum Nesting {
             return sum + it.bytes
         }
     }
+
+    /// Items that must survive, so a folder holding one can't be deleted without asking.
+    /// Deliberately ignores size and age: a tiny, old worktree still counts.
+    static func mustKeep(_ item: CleanItem, hidden: Set<String>) -> Bool {
+        if case .worktree = item.action { return true }
+        return item.safety == .caution || item.warning != nil || item.inUse || hidden.contains(item.id)
+    }
+
+    /// Preselected ids: recommended items, minus folders holding something that isn't itself fine to delete.
+    static func recommended(_ items: [CleanItem], containers: [String: [String]], hidden: Set<String> = []) -> Set<String> {
+        let kept = items.filter { mustKeep($0, hidden: hidden) && (!$0.isRecommended || hidden.contains($0.id)) }
+        let holdsKept = Set(kept.flatMap { containers[$0.id] ?? [] })
+        return Set(items.filter(\.isRecommended).map(\.id)).subtracting(holdsKept).subtracting(hidden)
+    }
 }
 
 final class Settings: ObservableObject {
@@ -189,7 +203,11 @@ final class Store: ObservableObject {
         return itemsByID.values.filter { $0.bytes >= minBytes && !settings.ignored.contains($0.id) }
     }
 
-    var recommendedIDs: Set<String> { Set(visibleItems.filter(\.isRecommended).map(\.id)) }
+    /// Looks inside every item, including ones too small to be listed.
+    var recommendedIDs: Set<String> {
+        Nesting.recommended(Array(itemsByID.values), containers: containers, hidden: settings.ignored)
+            .intersection(visibleItems.map(\.id))
+    }
 
     func bytes(of ids: Set<String>) -> Int64 {
         Nesting.bytes(ids, items: itemsByID, containers: containers)
@@ -330,8 +348,10 @@ final class Store: ObservableObject {
     // MARK: Cleaning
 
     /// Cleans the selection, or `explicit` ids (auto-clean) without touching what the user has selected.
+    /// `precheck` runs right before each item is deleted; a non-nil reason skips it.
     /// `completion` gets the outcomes and the estimated bytes freed.
-    func clean(ids explicit: Set<String>? = nil, completion: (([Cleaner.Outcome], Int64) -> Void)? = nil) {
+    func clean(ids explicit: Set<String>? = nil, precheck: (@Sendable (CleanItem) -> String?)? = nil,
+               completion: (([Cleaner.Outcome], Int64) -> Void)? = nil) {
         let ids = explicit ?? activeSelection
         // Anything inside another selected item goes away with it.
         let targets = ids.compactMap { itemsByID[$0] }
@@ -349,7 +369,7 @@ final class Store: ObservableObject {
         cleaning = true
         banner = "Cleaning…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let outcomes = Cleaner.shared.clean(targets) { done, count, title in
+            let outcomes = Cleaner.shared.clean(targets, precheck: precheck) { done, count, title in
                 DispatchQueue.main.async { self?.banner = "Cleaning \(done) of \(count): \(title)" }
             }
             // Worktrees that lived inside deleted folders (e.g. Claude session temp) leave stale git metadata.
@@ -377,7 +397,7 @@ final class Store: ObservableObject {
         if failures.isEmpty {
             banner = "Freed about \(Fmt.bytes(estimate)). Big folders keep erasing in the background."
         } else {
-            banner = "Cleaned \(done.count), \(failures.count) failed: \(failures[0].error ?? "unknown error")"
+            banner = "Cleaned \(done.count), \(failures.count) \(failures.allSatisfy(\.skipped) ? "skipped" : "failed"): \(failures[0].error ?? "unknown error")"
         }
         save()
         refreshDisk()

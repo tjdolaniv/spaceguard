@@ -17,17 +17,36 @@ enum AutoCleanMode: String, CaseIterable, Sendable {
     }
 }
 
+/// Permission for auto-clean to delete an item without asking. An item without a rule is never auto-cleaned,
+/// however "safe" it is labelled: that label is written for a list a person reviews first.
+/// Only add one when a tool recreates the whole folder by itself and it can't hold anything a person made.
+struct AutoCleanRule: Codable, Sendable, Equatable {
+    /// Skipped while any of these is running.
+    var tools: Set<DevTool>
+    /// Untouched for at least this long.
+    var minAgeDays: Double? = nil
+    /// Project build output: needs the "rebuildable" opt-in, and git must be ignoring the folder.
+    var optIn = false
+    /// Folders inside the item (relative) where the tool keeps its own git clones. Any other `.git` stops the delete.
+    var toolClones: [String] = []
+
+    static func buildOutput(_ tools: Set<DevTool>, toolClones: [String] = []) -> AutoCleanRule {
+        AutoCleanRule(tools: tools, minAgeDays: 21, optIn: true, toolClones: toolClones)
+    }
+}
+
 struct AutoCleanPolicy: Sendable {
-    /// Also take `rebuildable` items (node_modules, build outputs) that have been idle for `rebuildableMinAgeDays`.
+    /// Also take project build output (node_modules, target/, ...) that has been idle for 21+ days.
     var includeRebuildable = false
-    var rebuildableMinAgeDays = 21.0
     var safeMinAgeDays = 2.0
     var minItemBytes: Int64 = 20_000_000
     /// Never delete more than this in one run.
     var maxBytesPerRun: Int64 = 50_000_000_000
+    /// Items the user has hidden.
     var ignored: Set<String> = []
-    /// Categories whose owning tool is running right now (e.g. Xcode), so their caches are in use.
-    var busyCategories: Set<Category> = []
+    /// Items the last-moment check turned down recently, so the run can move on to the next candidate.
+    var refused: Set<String> = []
+    var runningTools: Set<DevTool> = []
 }
 
 /// Chooses what may be deleted without asking. Pure: no disk access beyond the path-safety check.
@@ -37,24 +56,37 @@ enum AutoClean {
         max(0, Int64(lowSpaceGB * 1.25 * 1e9) - available)
     }
 
+    /// Idle time this item needs, or nil when its age says nothing.
+    static func requiredAgeDays(_ item: CleanItem, policy: AutoCleanPolicy) -> Double? {
+        let ages = [item.autoClean?.minAgeDays, item.ageMatters ? policy.safeMinAgeDays : nil].compactMap { $0 }
+        return ages.max()
+    }
+
     static func isEligible(_ item: CleanItem, policy: AutoCleanPolicy) -> Bool {
-        guard item.sized, item.bytes >= policy.minItemBytes, item.warning == nil, !item.inUse,
-              !policy.ignored.contains(item.id), !policy.busyCategories.contains(item.category),
+        guard let rule = item.autoClean, item.sized, item.bytes >= policy.minItemBytes,
+              !Nesting.mustKeep(item, hidden: policy.ignored), !policy.refused.contains(item.id),
+              rule.tools.isDisjoint(with: policy.runningTools),
+              rule.optIn ? policy.includeRebuildable : item.safety == .safe,
               case .remove(let paths) = item.action, !paths.isEmpty,
               paths.allSatisfy({ Cleaner.shared.refusal($0) == nil }) else { return false }
-        switch item.safety {
-        case .safe: return !item.ageMatters || item.effectiveAge >= policy.safeMinAgeDays
-        case .rebuildable: return policy.includeRebuildable && item.effectiveAge >= policy.rebuildableMinAgeDays
-        case .caution: return false
-        }
+        guard let needed = requiredAgeDays(item, policy: policy) else { return true }
+        // An unknown age is not an old one.
+        guard let age = item.neverUsed ? .infinity : item.ageDays else { return false }
+        return age >= needed
     }
 
     /// Eligible items, best candidates first, until `need` bytes are covered. Outermost items only.
     static func select(_ items: [CleanItem], containers: [String: [String]], policy: AutoCleanPolicy, need: Int64) -> [CleanItem] {
         guard need > 0 else { return [] }
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // Nothing that holds a protected item, and nothing inside one.
+        let kept = Set(items.filter { Nesting.mustKeep($0, hidden: policy.ignored) }.map(\.id))
+        let holdsKept = Set(kept.flatMap { containers[$0] ?? [] })
+        let candidates = items.filter {
+            isEligible($0, policy: policy) && !holdsKept.contains($0.id) && kept.isDisjoint(with: containers[$0.id] ?? [])
+        }
         var chosen: [String] = []
-        for item in items.filter({ isEligible($0, policy: policy) }).sorted(by: { $0.priority > $1.priority }) {
+        for item in candidates.sorted(by: { $0.priority > $1.priority }) {
             if Nesting.bytes(Set(chosen), items: byID, containers: containers) >= need { break }
             let trial = Set(chosen + [item.id])
             if Nesting.bytes(trial, items: byID, containers: containers) > policy.maxBytesPerRun { continue }
@@ -103,6 +135,7 @@ enum Alerts {
               priority: 3, tags: ["eyes"])
     }
 
+    /// `items` are the ones actually removed.
     static func cleaned(items: [CleanItem], freed: Int64, failures: Int) -> Alert {
         Alert(title: "Freed about \(Fmt.bytes(freed))",
               body: "Auto-clean removed: \(summary(items))." + (failures > 0 ? " \(failures) failed." : ""),

@@ -49,6 +49,17 @@ enum SelfTest {
         let branches = Shell.run(Git.exe, ["-C", repo, "branch", "--list", "feature"]).out
         check(branches.contains("feature"), "branch 'feature' is kept")
 
+        print("Auto-clean leaves work alone:")
+        let rule = AutoCleanRule(tools: [])
+        let hidden = root + "/cache/deep/wt-dirty"
+        sh("cd '\(repo)' && mkdir -p '\(root)/cache/deep' && git worktree add -q -b dirty '\(hidden)' && echo work > '\(hidden)/unsaved.txt'")
+        var cache = CleanItem(id: "t4", category: .node, title: "cache", safety: .safe, action: .remove([root + "/cache"]))
+        cache.paths = [root + "/cache"]
+        cache.autoClean = rule
+        let skipped = cleaner.clean([cache], precheck: { AutoCleanGuard.refusal($0, requiredAgeDays: nil, running: []) }) { _, _, _ in }
+        check(skipped.first?.skipped == true, "a cache holding a dirty worktree is skipped")
+        check(FS.exists(hidden + "/unsaved.txt"), "the uncommitted file is still there")
+
         cleaner.waitForPurge()
         let leftovers = FS.children(cleaner.staging, dirsOnly: false).count
         check(leftovers == 0, "staging area emptied (\(leftovers) left)")

@@ -7,6 +7,8 @@ struct ArtifactKind: Sendable {
     let safety: Safety
     var ageMatters = true
     var note: String? = nil
+    /// Set for build output auto-clean may delete once the user opts in.
+    var autoClean: AutoCleanRule? = nil
 }
 
 /// Build artifacts and dependency folders recognised inside projects, keyed by folder name plus the
@@ -24,35 +26,35 @@ enum ArtifactRules {
             || markers.contains("settings.gradle") || markers.contains("settings.gradle.kts") || markers.contains("gradlew")
         switch name {
         case "node_modules":
-            return ArtifactKind(title: "node_modules", category: .node, safety: .rebuildable, note: "reinstall restores it")
+            return ArtifactKind(title: "node_modules", category: .node, safety: .rebuildable, note: "reinstall restores it", autoClean: .buildOutput([.node, .jsPackages]))
         case "bower_components":
             return ArtifactKind(title: "bower_components", category: .node, safety: .rebuildable)
         case ".next":
-            return js ? ArtifactKind(title: "Next.js .next", category: .node, safety: .safe) : nil
+            return js ? ArtifactKind(title: "Next.js .next", category: .node, safety: .safe, autoClean: .buildOutput([.node])) : nil
         case ".nuxt", ".output":
-            return js ? ArtifactKind(title: "Nuxt \(name)", category: .node, safety: .safe) : nil
+            return js ? ArtifactKind(title: "Nuxt \(name)", category: .node, safety: .safe, autoClean: .buildOutput([.node])) : nil
         case ".svelte-kit":
-            return js ? ArtifactKind(title: "SvelteKit build", category: .node, safety: .safe) : nil
+            return js ? ArtifactKind(title: "SvelteKit build", category: .node, safety: .safe, autoClean: .buildOutput([.node])) : nil
         case ".turbo":
-            return js ? ArtifactKind(title: "Turborepo cache", category: .node, safety: .safe) : nil
+            return js ? ArtifactKind(title: "Turborepo cache", category: .node, safety: .safe, autoClean: .buildOutput([.node])) : nil
         case ".parcel-cache":
-            return js ? ArtifactKind(title: "Parcel cache", category: .node, safety: .safe) : nil
+            return js ? ArtifactKind(title: "Parcel cache", category: .node, safety: .safe, autoClean: .buildOutput([.node])) : nil
         case ".angular":
-            return js ? ArtifactKind(title: "Angular cache", category: .node, safety: .safe) : nil
+            return js ? ArtifactKind(title: "Angular cache", category: .node, safety: .safe, autoClean: .buildOutput([.node])) : nil
         case ".expo":
             return js ? ArtifactKind(title: "Expo project cache", category: .node, safety: .safe) : nil
         case ".docusaurus":
-            return js ? ArtifactKind(title: "Docusaurus cache", category: .node, safety: .safe) : nil
+            return js ? ArtifactKind(title: "Docusaurus cache", category: .node, safety: .safe, autoClean: .buildOutput([.node])) : nil
         case ".pnpm-store":
             return ArtifactKind(title: "pnpm store", category: .node, safety: .safe)
         case "target":
-            if markers.contains("Cargo.toml") { return ArtifactKind(title: "Rust target/", category: .rust, safety: .safe, note: "cargo build recreates it") }
-            if markers.contains("pom.xml") { return ArtifactKind(title: "Maven target/", category: .jvm, safety: .safe) }
+            if markers.contains("Cargo.toml") { return ArtifactKind(title: "Rust target/", category: .rust, safety: .safe, note: "cargo build recreates it", autoClean: .buildOutput([.cargo])) }
+            if markers.contains("pom.xml") { return ArtifactKind(title: "Maven target/", category: .jvm, safety: .safe, autoClean: .buildOutput([.maven])) }
             return nil
         case "build":
-            if gradle { return ArtifactKind(title: "Gradle build/", category: .android, safety: .safe) }
-            if markers.contains("pubspec.yaml") { return ArtifactKind(title: "Flutter build/", category: .flutter, safety: .safe) }
-            if markers.contains("*.xcodeproj") || markers.contains("Podfile") { return ArtifactKind(title: "Xcode build/", category: .xcode, safety: .safe) }
+            if gradle { return ArtifactKind(title: "Gradle build/", category: .android, safety: .safe, autoClean: .buildOutput([.gradle])) }
+            if markers.contains("pubspec.yaml") { return ArtifactKind(title: "Flutter build/", category: .flutter, safety: .safe, autoClean: .buildOutput([.flutter, .gradle, .xcode])) }
+            if markers.contains("*.xcodeproj") || markers.contains("Podfile") { return ArtifactKind(title: "Xcode build/", category: .xcode, safety: .safe, autoClean: .buildOutput([.xcode])) }
             if markers.contains("CMakeLists.txt") { return ArtifactKind(title: "CMake build/", category: .misc, safety: .safe) }
             return nil
         case ".gradle":
@@ -62,7 +64,7 @@ enum ArtifactRules {
         case "Pods":
             return markers.contains("Podfile") ? ArtifactKind(title: "CocoaPods Pods/", category: .xcode, safety: .rebuildable, note: "pod install restores it") : nil
         case ".build":
-            return markers.contains("Package.swift") ? ArtifactKind(title: "SwiftPM .build/", category: .xcode, safety: .safe) : nil
+            return markers.contains("Package.swift") ? ArtifactKind(title: "SwiftPM .build/", category: .xcode, safety: .safe, autoClean: .buildOutput([.xcode], toolClones: ["checkouts"])) : nil
         case "DerivedData":
             return ArtifactKind(title: "DerivedData (in project)", category: .xcode, safety: .safe)
         case "Carthage":

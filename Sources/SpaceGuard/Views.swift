@@ -229,7 +229,9 @@ struct PanelView: View {
         var items = store.visibleItems
         switch filter {
         case .all: break
-        case .recommended: items = items.filter(\.isRecommended)
+        case .recommended:
+            let recommended = store.recommendedIDs
+            items = items.filter { recommended.contains($0.id) }
         case .category(let c): items = items.filter { $0.category == c }
         case .agent(let a): items = items.filter { $0.agent == a }
         }
@@ -511,7 +513,7 @@ struct SettingsView: View {
                 Picker("When space runs low", selection: $settings.autoCleanMode) {
                     ForEach(AutoCleanMode.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                Toggle("Also clean rebuildable items idle 21+ days", isOn: $settings.autoCleanRebuildable)
+                Toggle("Also clean node_modules and build output idle 21+ days", isOn: $settings.autoCleanRebuildable)
                     .disabled(settings.autoCleanMode == .off)
                 Button("Show Log") {
                     NSWorkspace.shared.activateFileViewerSelecting([AuditLog.url])
@@ -615,7 +617,7 @@ struct SettingsView: View {
         switch settings.autoCleanMode {
         case .off: return "Nothing happens automatically."
         case .preview: return "Only when free space is low, SpaceGuard tells you what it would clean. Nothing is deleted."
-        case .automatic: return "Only when free space is low, SpaceGuard deletes stale pure caches (the \"safe\" tier) until there's room again, then tells you what it removed. Worktrees and tool commands are never touched."
+        case .automatic: return "Only when free space is low, SpaceGuard deletes a short list of caches that tools rebuild by themselves, and only while those tools aren't running. Then it tells you what it removed. Worktrees, temp folders and anything holding a git repository of yours are never touched."
         }
     }
 

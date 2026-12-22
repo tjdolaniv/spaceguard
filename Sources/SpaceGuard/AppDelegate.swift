@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var lastNotified: Date?
     private var lastLevel: DiskLevel = .ok
     private var lastAutoClean: Date?
+    /// Items the last-moment check turned down, and when. Passed over for a day.
+    private var autoCleanRefused: [String: Date] = [:]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let id = Bundle.main.bundleIdentifier,
@@ -103,45 +105,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return lastAutoClean.map { Date().timeIntervalSince($0) > gap } ?? true
     }
 
-    /// Xcode and Android Studio keep their caches open while running.
-    private func busyCategories() -> Set<Category> {
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
-        var busy = Set<Category>()
-        if running.contains("com.apple.dt.Xcode") { busy.insert(.xcode) }
-        if running.contains("com.google.android.studio") { busy.insert(.android) }
-        return busy
-    }
-
     private func runAutoClean() {
-        let settings = store.settings
         guard autoCleanDue(), store.level != .ok, !store.scanning else { return }
         lastAutoClean = Date()
-        var policy = AutoCleanPolicy(includeRebuildable: settings.autoCleanRebuildable, ignored: settings.ignored)
-        policy.busyCategories = busyCategories()
-        let need = AutoClean.targetBytes(available: store.available, lowSpaceGB: settings.lowSpaceGB)
+        Task { [weak self] in
+            let running = await Task.detached(priority: .utility) { DevTool.running() }.value
+            guard let running else {
+                AuditLog.append(["auto-clean: skipped, couldn't tell which tools are running"])
+                return
+            }
+            await self?.autoClean(running: running)
+        }
+    }
+
+    private func autoClean(running: Set<DevTool>) async {
+        // Things may have changed while the process list was being read.
+        let settings = store.settings
+        let mode = settings.autoCleanMode
+        guard mode != .off, store.level != .ok, !store.scanning, !store.cleaning else { return }
+        autoCleanRefused = autoCleanRefused.filter { Date().timeIntervalSince($0.value) < 86_400 }
+        let policy = AutoCleanPolicy(includeRebuildable: settings.autoCleanRebuildable, ignored: settings.ignored,
+                                     refused: Set(autoCleanRefused.keys), runningTools: running)
+        let available = store.available
+        let need = AutoClean.targetBytes(available: available, lowSpaceGB: settings.lowSpaceGB)
         let picks = AutoClean.select(Array(store.itemsByID.values), containers: store.containers, policy: policy, need: need)
         guard !picks.isEmpty else {
-            AuditLog.append(["auto-clean (\(settings.autoCleanMode.rawValue)): nothing eligible, \(Fmt.bytes(store.available)) free"])
+            AuditLog.append(["auto-clean (\(mode.rawValue)): nothing eligible, \(Fmt.bytes(available)) free"])
             return
         }
-        let ids = Set(picks.map(\.id))
-        let freed = store.bytes(of: ids)
-        let paths = picks.flatMap(\.paths).map(Fmt.path)
-        switch settings.autoCleanMode {
-        case .off:
+        // Runs off the main thread, on the disk as it is right now.
+        let check: @Sendable (CleanItem) -> String? = {
+            AutoCleanGuard.refusal($0, requiredAgeDays: AutoClean.requiredAgeDays($0, policy: policy), running: DevTool.running())
+        }
+        if mode == .preview {
+            let refusals = await Task.detached(priority: .utility) { picks.map(check) }.value
+            var ok: [CleanItem] = []
+            for (item, why) in zip(picks, refusals) {
+                if let why { refused(item, why) } else { ok.append(item) }
+            }
+            guard !ok.isEmpty else { return }
+            let freed = ok.reduce(0) { $0 + $1.bytes }
+            AuditLog.append(["preview: would free \(Fmt.bytes(freed)):"] + ok.flatMap(\.paths).map { "  would clean \(Fmt.path($0))" })
+            deliver(Alerts.preview(items: ok, freed: freed, available: available), id: "auto-clean")
             return
-        case .preview:
-            AuditLog.append(["preview: would free \(Fmt.bytes(freed)):"] + paths.map { "  would clean \($0)" })
-            deliver(Alerts.preview(items: picks, freed: freed, available: store.available), id: "auto-clean")
-        case .automatic:
-            AuditLog.append(["auto-clean: cleaning about \(Fmt.bytes(freed)):"] + paths.map { "  clean \($0)" })
-            store.clean(ids: ids) { [weak self] outcomes, estimate in
-                let failed = outcomes.filter { !$0.ok }
+        }
+        AuditLog.append(["auto-clean: cleaning:"] + picks.flatMap(\.paths).map { "  clean \(Fmt.path($0))" })
+        store.clean(ids: Set(picks.map(\.id)), precheck: check) { [weak self] outcomes, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let byID = Dictionary(picks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                for o in outcomes where o.skipped { if let item = byID[o.id] { self.refused(item, o.error ?? "unknown") } }
+                let failed = outcomes.filter { !$0.ok && !$0.skipped }
                 for f in failed { AuditLog.append(["  failed: \(f.error ?? "unknown")"]) }
-                AuditLog.append(["auto-clean: done, \(outcomes.count - failed.count) cleaned, \(failed.count) failed"])
-                self?.deliver(Alerts.cleaned(items: picks, freed: estimate, failures: failed.count), id: "auto-clean")
+                let cleaned = outcomes.filter(\.ok).compactMap { byID[$0.id] }
+                AuditLog.append(["auto-clean: done, \(cleaned.count) cleaned, \(failed.count) failed"])
+                guard !cleaned.isEmpty else { return }
+                self.deliver(Alerts.cleaned(items: cleaned, freed: cleaned.reduce(0) { $0 + $1.bytes }, failures: failed.count), id: "auto-clean")
             }
         }
+    }
+
+    private func refused(_ item: CleanItem, _ why: String) {
+        autoCleanRefused[item.id] = Date()
+        AuditLog.append(["  left alone (\(why)): \(item.primaryPath.map(Fmt.path) ?? item.title)"])
     }
 
     // MARK: Delivery

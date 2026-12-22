@@ -9,6 +9,8 @@ final class Cleaner: @unchecked Sendable {
         let id: String
         let ok: Bool
         let error: String?
+        /// Left alone on purpose by a precheck.
+        var skipped = false
     }
 
     let home = NSHomeDirectory()
@@ -47,11 +49,15 @@ final class Cleaner: @unchecked Sendable {
         return nil
     }
 
-    func clean(_ items: [CleanItem], progress: @escaping (Int, Int, String) -> Void) -> [Outcome] {
+    func clean(_ items: [CleanItem], precheck: ((CleanItem) -> String?)? = nil, progress: @escaping (Int, Int, String) -> Void) -> [Outcome] {
         var outcomes: [Outcome] = []
         for (i, item) in items.enumerated() {
             progress(i + 1, items.count, item.title)
-            outcomes.append(clean(item))
+            if let why = precheck?(item) {
+                outcomes.append(Outcome(id: item.id, ok: false, error: why, skipped: true))
+            } else {
+                outcomes.append(clean(item))
+            }
         }
         return outcomes
     }

@@ -7,7 +7,8 @@ final class AutoCleanTests: XCTestCase {
 
     private func item(_ id: String, _ category: SpaceGuard.Category = .node, gb: Double = 1, age: Double? = 30,
                       safety: Safety = .safe, ageMatters: Bool = true, neverUsed: Bool = false, warning: String? = nil,
-                      inUse: Bool = false, sized: Bool = true, action: CleanAction? = nil, paths: [String]? = nil) -> CleanItem {
+                      inUse: Bool = false, sized: Bool = true, action: CleanAction? = nil, paths: [String]? = nil,
+                      rule: AutoCleanRule? = AutoCleanRule(tools: [])) -> CleanItem {
         var it = CleanItem(id: id, category: category, title: id, safety: safety, action: action ?? .remove(paths ?? [base + "/\(id)"]))
         it.paths = paths ?? [base + "/\(id)"]
         it.bytes = Int64(gb * 1e9)
@@ -17,6 +18,7 @@ final class AutoCleanTests: XCTestCase {
         it.warning = warning
         it.inUse = inUse
         it.sized = sized
+        it.autoClean = rule
         return it
     }
 
@@ -35,15 +37,32 @@ final class AutoCleanTests: XCTestCase {
         XCTAssertEqual(pick([item("global", age: 0, ageMatters: false)]), ["global"])
     }
 
-    func testRebuildableIsExcludedByDefault() {
-        XCTAssertEqual(pick([item("nm", safety: .rebuildable, neverUsed: true)]), [])
+    func testBuildOutputIsExcludedByDefault() {
+        XCTAssertEqual(pick([item("nm", safety: .rebuildable, neverUsed: true, rule: .buildOutput([])), item("next", rule: .buildOutput([]))]), [])
     }
 
-    func testRebuildableNeedsTheOptInAnd21Days() {
+    func testItemsWithoutARuleAreNeverAutoCleaned() {
+        XCTAssertEqual(pick([item("new", age: 900, rule: nil)], policy: AutoCleanPolicy(includeRebuildable: true)), [])
+    }
+
+    func testRebuildableNeedsAnOptInRule() {
+        XCTAssertEqual(pick([item("sdk", age: 900, safety: .rebuildable)], policy: AutoCleanPolicy(includeRebuildable: true)), [])
+    }
+
+    func testRuleAgeAppliesEvenWhenAgeOtherwiseDoesNotMatter() {
+        let week = AutoCleanRule(tools: [], minAgeDays: 7)
+        XCTAssertEqual(pick([item("young", age: 5, ageMatters: false, rule: week), item("old", age: 8, ageMatters: false, rule: week)]), ["old"])
+    }
+
+    func testUnknownAgeIsNotTreatedAsOld() {
+        XCTAssertEqual(pick([item("unknown", age: nil)]), [])
+    }
+
+    func testBuildOutputNeedsTheOptInAnd21Days() {
         let on = AutoCleanPolicy(includeRebuildable: true)
-        XCTAssertEqual(pick([item("old", age: 22, safety: .rebuildable)], policy: on), ["old"])
-        XCTAssertEqual(pick([item("young", age: 20, safety: .rebuildable)], policy: on), [])
-        XCTAssertEqual(pick([item("never", age: nil, safety: .rebuildable, neverUsed: true)], policy: on), ["never"])
+        XCTAssertEqual(pick([item("old", age: 22, safety: .rebuildable, rule: .buildOutput([]))], policy: on), ["old"])
+        XCTAssertEqual(pick([item("young", age: 20, safety: .rebuildable, rule: .buildOutput([]))], policy: on), [])
+        XCTAssertEqual(pick([item("never", age: nil, safety: .rebuildable, neverUsed: true, rule: .buildOutput([]))], policy: on), ["never"])
     }
 
     func testCautionIsNeverSelected() {
@@ -58,9 +77,13 @@ final class AutoCleanTests: XCTestCase {
         XCTAssertEqual(pick(items, policy: AutoCleanPolicy(ignored: ["ignored"])), ["ok"])
     }
 
-    func testBusyCategoriesAreSkipped() {
-        let items = [item("dd", .xcode), item("nm", .node)]
-        XCTAssertEqual(pick(items, policy: AutoCleanPolicy(busyCategories: [.xcode])), ["nm"])
+    func testCachesOfRunningToolsAreSkipped() {
+        let items = [item("dd", .xcode, rule: .init(tools: [.xcode])), item("npm", rule: .init(tools: [.jsPackages]))]
+        XCTAssertEqual(pick(items, policy: AutoCleanPolicy(runningTools: [.xcode])), ["npm"])
+    }
+
+    func testRecentlyRefusedItemsMakeWayForTheNext() {
+        XCTAssertEqual(pick([item("a", gb: 9), item("b")], policy: AutoCleanPolicy(refused: ["a"]), need: 1 * GB), ["b"])
     }
 
     func testToolCommandsAndWorktreesAreNeverAutoCleaned() {
@@ -76,6 +99,55 @@ final class AutoCleanTests: XCTestCase {
         let home = NSHomeDirectory()
         let items = [item("lib", paths: [home + "/Library/Caches"]), item("ok", paths: [home + "/proj/.cache-x/deep"])]
         XCTAssertEqual(pick(items), ["ok"])
+    }
+
+    // MARK: what's inside
+
+    /// "outer" with `inner` nested in it, next to an unrelated "ok".
+    private func nest(_ inner: CleanItem) -> [CleanItem] {
+        [item("outer", gb: 10, paths: [base + "/outer"]), inner, item("ok")]
+    }
+
+    func testFoldersHoldingAWorktreeAreNeverSelected() {
+        let path = base + "/outer/deep/wt"
+        let action = CleanAction.worktree(path: path, commonDir: base + "/r/.git")
+        XCTAssertEqual(pick(nest(item("wt", .worktree, safety: .rebuildable, action: action, paths: [path]))), ["ok"])
+        XCTAssertEqual(pick(nest(item("dirty", .worktree, safety: .caution, warning: "1 uncommitted change", action: action, paths: [path]))), ["ok"])
+        XCTAssertEqual(pick(nest(item("tiny", .worktree, gb: 0.0001, age: 900, action: action, paths: [path]))), ["ok"])
+    }
+
+    func testFoldersHoldingAProtectedItemAreNeverSelected() {
+        let paths = [base + "/outer/in"]
+        XCTAssertEqual(pick(nest(item("c", safety: .caution, paths: paths))), ["ok"])
+        XCTAssertEqual(pick(nest(item("u", inUse: true, paths: paths))), ["ok"])
+        XCTAssertEqual(pick(nest(item("h", paths: paths)), policy: AutoCleanPolicy(ignored: ["h"])), ["ok"])
+    }
+
+    func testNothingInsideAWorktreeOrHiddenFolderIsSelected() {
+        let wt = item("wt", .worktree, action: .worktree(path: base + "/wt", commonDir: base + "/r/.git"))
+        let inWorktree = item("nm", age: 90, paths: [base + "/wt/node_modules"], rule: .buildOutput([]))
+        let inHidden = item("sub", paths: [base + "/hidden/sub"])
+        let policy = AutoCleanPolicy(includeRebuildable: true, ignored: ["hidden"])
+        XCTAssertEqual(pick([wt, inWorktree, item("hidden"), inHidden, item("ok")], policy: policy), ["ok"])
+    }
+
+    // MARK: preselection in the panel
+
+    private func recommended(_ items: [CleanItem], hidden: Set<String> = []) -> Set<String> {
+        Nesting.recommended(items, containers: Nesting.containers(items), hidden: hidden)
+    }
+
+    func testFoldersHoldingADirtyWorktreeAreNotPreselected() {
+        let path = base + "/outer/wt"
+        let dirty = item("wt", .worktree, gb: 0.0001, safety: .caution, warning: "1 uncommitted change",
+                         action: .worktree(path: path, commonDir: base + "/r/.git"), paths: [path])
+        XCTAssertEqual(recommended(nest(dirty)), ["ok"])
+        XCTAssertEqual(recommended(nest(item("h", paths: [base + "/outer/h"])), hidden: ["h"]), ["ok"])
+    }
+
+    func testScratchFoldersAreNotPreselected() {
+        let items = [item("tmp", .temp, paths: ["/private/tmp/x"]), item("claude", .ai, paths: ["/private/tmp/claude-501/p/s"]), item("ok")]
+        XCTAssertEqual(recommended(items), ["ok"])
     }
 
     // MARK: how much

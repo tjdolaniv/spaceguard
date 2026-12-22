@@ -17,7 +17,8 @@ enum CLI {
         let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
         let containers = Nesting.containers(items)
         let all = Nesting.bytes(Set(byID.keys), items: byID, containers: containers)
-        let recommended = Nesting.bytes(Set(items.filter(\.isRecommended).map(\.id)), items: byID, containers: containers)
+        let recommendedIDs = Nesting.recommended(items, containers: containers)
+        let recommended = Nesting.bytes(recommendedIDs, items: byID, containers: containers)
 
         if json {
             let rows: [[String: Any]] = sorted.map { it in
@@ -25,7 +26,7 @@ enum CLI {
                     "id": it.id, "category": it.category.rawValue, "title": it.title, "project": it.project ?? "",
                     "branch": it.branch ?? "", "agent": it.agent?.label ?? "", "path": it.primaryPath ?? "",
                     "bytes": it.bytes, "files": it.files, "age": Fmt.age(it), "safety": it.safety.label,
-                    "note": it.note ?? "", "warning": it.warning ?? "", "recommended": it.isRecommended,
+                    "note": it.note ?? "", "warning": it.warning ?? "", "recommended": recommendedIDs.contains(it.id),
                     "priority": (it.priority * 100).rounded() / 100,
                 ]
             }
@@ -42,7 +43,7 @@ enum CLI {
             if let b = it.branch { label += "  ⎇ \(b)" }
             if let a = it.agent { label += "  <\(a.label)>" }
             if let w = it.warning { label += "  ⚠ \(w)" } else if let n = it.note { label += "  — \(n)" }
-            let mark = it.isRecommended ? "*" : " "
+            let mark = recommendedIDs.contains(it.id) ? "*" : " "
             print("\(pad(String(format: "%.2f", it.priority), 6, right: true)) \(pad(Fmt.bytes(it.bytes), 9, right: true))\(mark) \(pad(Fmt.age(it), 11)) \(pad(it.safety.label, 8)) \(pad(it.category.label, 11)) \(label)")
             print("\(String(repeating: " ", count: 49))\(Fmt.path(it.primaryPath ?? ""))")
         }

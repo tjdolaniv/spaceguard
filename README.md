@@ -110,7 +110,27 @@ of [`release.sh`](release.sh).
   - **review** items,
   - the version in use (nvm default, newest NDK, active Claude Code, a booted simulator),
   - anything inside a backup folder,
-  - worktrees with uncommitted changes or commits that aren't on any branch.
+  - worktrees with uncommitted changes or commits that aren't on any branch,
+  - folders containing any of the above, or something you've hidden,
+  - scratch folders in `/private/tmp`, including Claude Code session temp.
+
+## Auto-clean
+
+Runs only when free space is low. It starts in **Preview**, which reports what it would delete and deletes
+nothing. **Automatic** works from a much shorter list than *Recommended*, because nobody reviews it first:
+
+- **Allowed:** npm, Yarn, Bun, pip, uv, Cargo registry, Go, Gradle, SwiftPM, CocoaPods, Carthage and Homebrew
+  download caches; the Go build cache, sccache, SwiftUI previews and Clang modules; DerivedData idle for 7+ days;
+  Xcode device support; simulator, npm, Homebrew and JetBrains logs.
+- **Allowed if you opt in:** `node_modules` and common build output, idle for 21+ days, ignored by git and not
+  inside a worktree.
+- **Everything else is only ever cleaned by hand.** New locations stay off the list until they get an
+  `AutoCleanRule`.
+
+Right before deleting, it checks again that the owning tool isn't running, that the folder hasn't been used since
+the scan, and that no git repository or worktree is inside (apart from the clones tools like SwiftPM make for
+themselves). If any check fails or can't be done, the folder is left alone. Every decision is logged to
+`~/Library/Logs/SpaceGuard/auto-clean.log`.
 
 ## How it deletes
 
