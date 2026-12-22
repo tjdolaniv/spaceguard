@@ -495,6 +495,8 @@ struct SettingsView: View {
     @ObservedObject var settings: Settings
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
+    @State private var ntfyStatus: (text: String, ok: Bool)?
+    @State private var ntfySending = false
 
     var body: some View {
         Form {
@@ -504,6 +506,50 @@ struct SettingsView: View {
                 }
                 Toggle("Send a notification", isOn: $settings.notify)
                 Toggle("Scan automatically when space runs low", isOn: $settings.autoScanWhenLow)
+            }
+            Section {
+                Picker("When space runs low", selection: $settings.autoCleanMode) {
+                    ForEach(AutoCleanMode.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                Toggle("Also clean rebuildable items idle 21+ days", isOn: $settings.autoCleanRebuildable)
+                    .disabled(settings.autoCleanMode == .off)
+                Button("Show Log") {
+                    NSWorkspace.shared.activateFileViewerSelecting([AuditLog.url])
+                }
+            } header: {
+                Text("Auto-clean")
+            } footer: {
+                Text(autoCleanFooter).font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Send alerts to ntfy", isOn: $settings.ntfyEnabled)
+                if settings.ntfyEnabled {
+                    TextField("Server", text: $settings.ntfyServer)
+                    HStack {
+                        TextField("Topic", text: $settings.ntfyTopic)
+                        Button {
+                            settings.ntfyTopic = Settings.randomTopic()
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Generate a new random topic")
+                    }
+                    SecureField("Access token (optional)", text: $settings.ntfyToken)
+                    HStack {
+                        Button(ntfySending ? "Sending…" : "Send Test") { sendTest() }
+                            .disabled(ntfySending || settings.ntfyConfig == nil)
+                        if let ntfyStatus {
+                            Text(ntfyStatus.text).font(.caption).foregroundStyle(ntfyStatus.ok ? Color.green : Color.red)
+                        }
+                    }
+                }
+            } header: {
+                Text("Remote alerts (ntfy)")
+            } footer: {
+                Text("On the public ntfy.sh server anyone who knows the topic can read it, so keep the random one. Messages contain sizes and categories, never file paths.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Section("General") {
                 Toggle("Launch at login", isOn: $launchAtLogin)
@@ -563,6 +609,28 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var autoCleanFooter: String {
+        switch settings.autoCleanMode {
+        case .off: return "Nothing happens automatically."
+        case .preview: return "Only when free space is low, SpaceGuard tells you what it would clean. Nothing is deleted."
+        case .automatic: return "Only when free space is low, SpaceGuard deletes stale pure caches (the \"safe\" tier) until there's room again, then tells you what it removed. Worktrees and tool commands are never touched."
+        }
+    }
+
+    private func sendTest() {
+        guard let config = settings.ntfyConfig else { return }
+        ntfySending = true
+        ntfyStatus = nil
+        Task {
+            let result = await NtfyClient().send(Alert(title: "SpaceGuard test", body: "Alerts from this Mac will arrive here.", priority: 3, tags: ["white_check_mark"]), to: config)
+            ntfySending = false
+            switch result {
+            case .success: ntfyStatus = ("Sent", true)
+            case .failure(let e): ntfyStatus = (e.message, false)
+            }
+        }
     }
 
     private func addFolder() {

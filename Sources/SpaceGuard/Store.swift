@@ -56,7 +56,8 @@ enum Nesting {
 
 final class Settings: ObservableObject {
     static let shared = Settings()
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private let secrets: SecretStore
 
     @Published var lowSpaceGB: Double { didSet { defaults.set(lowSpaceGB, forKey: "lowSpaceGB") } }
     @Published var minItemMB: Int { didSet { defaults.set(minItemMB, forKey: "minItemMB") } }
@@ -65,14 +66,50 @@ final class Settings: ObservableObject {
     @Published var extraRoots: [String] { didSet { defaults.set(extraRoots, forKey: "extraRoots") } }
     @Published var ignored: Set<String> { didSet { defaults.set(Array(ignored), forKey: "ignored") } }
 
-    init() {
-        defaults.register(defaults: ["lowSpaceGB": 20.0, "minItemMB": 50, "autoScanWhenLow": true, "notify": true])
+    /// Auto-clean runs only when space is low. Preview (the default) reports what it would delete and deletes nothing.
+    @Published var autoCleanMode: AutoCleanMode { didSet { defaults.set(autoCleanMode.rawValue, forKey: "autoCleanMode") } }
+    /// Also auto-clean `rebuildable` items idle for 21+ days. The safe tier is always included.
+    @Published var autoCleanRebuildable: Bool { didSet { defaults.set(autoCleanRebuildable, forKey: "autoCleanRebuildable") } }
+
+    @Published var ntfyEnabled: Bool { didSet { defaults.set(ntfyEnabled, forKey: "ntfyEnabled") } }
+    @Published var ntfyServer: String { didSet { defaults.set(ntfyServer, forKey: "ntfyServer") } }
+    @Published var ntfyTopic: String { didSet { defaults.set(ntfyTopic, forKey: "ntfyTopic") } }
+    @Published var ntfyToken: String { didSet { secrets.set(ntfyToken, for: "ntfyToken") } }
+
+    /// Where to publish, or nil when ntfy is off or misconfigured.
+    var ntfyConfig: NtfyConfig? {
+        guard ntfyEnabled, NtfyClient.isValidTopic(ntfyTopic) else { return nil }
+        return NtfyConfig(server: ntfyServer, topic: ntfyTopic, token: ntfyToken.isEmpty ? nil : ntfyToken)
+    }
+
+    /// On public ntfy.sh anyone who knows the topic can read it, so the default is unguessable.
+    static func randomTopic() -> String {
+        let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        return "spaceguard-" + String((0..<12).map { _ in alphabet.randomElement()! })
+    }
+
+    init(defaults: UserDefaults = .standard, secrets: SecretStore = KeychainSecrets()) {
+        self.defaults = defaults
+        self.secrets = secrets
+        defaults.register(defaults: [
+            "lowSpaceGB": 20.0, "minItemMB": 50, "autoScanWhenLow": true, "notify": true,
+            "autoCleanMode": AutoCleanMode.preview.rawValue, "autoCleanRebuildable": false,
+            "ntfyEnabled": false, "ntfyServer": "https://ntfy.sh",
+        ])
         lowSpaceGB = defaults.double(forKey: "lowSpaceGB")
         minItemMB = defaults.integer(forKey: "minItemMB")
         autoScanWhenLow = defaults.bool(forKey: "autoScanWhenLow")
         notify = defaults.bool(forKey: "notify")
         extraRoots = defaults.stringArray(forKey: "extraRoots") ?? []
         ignored = Set(defaults.stringArray(forKey: "ignored") ?? [])
+        autoCleanMode = AutoCleanMode(rawValue: defaults.string(forKey: "autoCleanMode") ?? "") ?? .preview
+        autoCleanRebuildable = defaults.bool(forKey: "autoCleanRebuildable")
+        ntfyEnabled = defaults.bool(forKey: "ntfyEnabled")
+        ntfyServer = defaults.string(forKey: "ntfyServer") ?? "https://ntfy.sh"
+        let topic = defaults.string(forKey: "ntfyTopic") ?? Settings.randomTopic()
+        defaults.set(topic, forKey: "ntfyTopic")
+        ntfyTopic = topic
+        ntfyToken = secrets.get("ntfyToken") ?? ""
     }
 }
 
@@ -292,8 +329,10 @@ final class Store: ObservableObject {
 
     // MARK: Cleaning
 
-    func clean() {
-        let ids = activeSelection
+    /// Cleans the selection, or `explicit` ids (auto-clean) without touching what the user has selected.
+    /// `completion` gets the outcomes and the estimated bytes freed.
+    func clean(ids explicit: Set<String>? = nil, completion: (([Cleaner.Outcome], Int64) -> Void)? = nil) {
+        let ids = explicit ?? activeSelection
         // Anything inside another selected item goes away with it.
         let targets = ids.compactMap { itemsByID[$0] }
             .filter { !(containers[$0.id]?.contains(where: ids.contains) ?? false) }
@@ -317,6 +356,7 @@ final class Store: ObservableObject {
             for common in worktreeRepos { Git.prune(commonDir: common) }
             DispatchQueue.main.async {
                 self?.finishClean(outcomes, ids: ids, estimate: estimate)
+                completion?(outcomes, estimate)
             }
         }
     }

@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private let store = Store.shared
     private var lastNotified: Date?
     private var lastLevel: DiskLevel = .ok
+    private var lastAutoClean: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let id = Bundle.main.bundleIdentifier,
@@ -76,8 +77,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let level = store.level
         defer { lastLevel = level }
         guard level != .ok else { return }
-        let stale = store.lastScan.map { Date().timeIntervalSince($0) > 3600 } ?? true
-        if !afterScan && stale && store.settings.autoScanWhenLow && !store.scanning {
+        // Auto-clean acts on fresh data only: a scan from the last 15 minutes.
+        let cleanDue = autoCleanDue()
+        let maxAge: TimeInterval = cleanDue ? 900 : 3600
+        let stale = store.lastScan.map { Date().timeIntervalSince($0) > maxAge } ?? true
+        if !afterScan && stale && (store.settings.autoScanWhenLow || cleanDue) && !store.scanning {
             store.scan(background: true) { [weak self] in
                 MainActor.assumeIsolated { self?.checkLowSpace(afterScan: true) }
             }
@@ -85,25 +89,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         let worsened = lastLevel == .ok || (level == .critical && lastLevel != .critical)
         let due = lastNotified.map { Date().timeIntervalSince($0) > 6 * 3600 } ?? true
-        if store.settings.notify && (worsened || due) { notify(level) }
+        if (store.settings.notify || store.settings.ntfyConfig != nil) && (worsened || due) { notify(level) }
+        if cleanDue && !stale { runAutoClean() }
     }
+
+    // MARK: Auto-clean
+
+    /// Preview speaks at most every 6 hours (like the low-space alert); automatic mode may act hourly.
+    private func autoCleanDue() -> Bool {
+        let mode = store.settings.autoCleanMode
+        guard mode != .off, !store.cleaning else { return false }
+        let gap: TimeInterval = mode == .preview ? 6 * 3600 : 3600
+        return lastAutoClean.map { Date().timeIntervalSince($0) > gap } ?? true
+    }
+
+    /// Xcode and Android Studio keep their caches open while running.
+    private func busyCategories() -> Set<Category> {
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        var busy = Set<Category>()
+        if running.contains("com.apple.dt.Xcode") { busy.insert(.xcode) }
+        if running.contains("com.google.android.studio") { busy.insert(.android) }
+        return busy
+    }
+
+    private func runAutoClean() {
+        let settings = store.settings
+        guard autoCleanDue(), store.level != .ok, !store.scanning else { return }
+        lastAutoClean = Date()
+        var policy = AutoCleanPolicy(includeRebuildable: settings.autoCleanRebuildable, ignored: settings.ignored)
+        policy.busyCategories = busyCategories()
+        let need = AutoClean.targetBytes(available: store.available, lowSpaceGB: settings.lowSpaceGB)
+        let picks = AutoClean.select(Array(store.itemsByID.values), containers: store.containers, policy: policy, need: need)
+        guard !picks.isEmpty else {
+            AuditLog.append(["auto-clean (\(settings.autoCleanMode.rawValue)): nothing eligible, \(Fmt.bytes(store.available)) free"])
+            return
+        }
+        let ids = Set(picks.map(\.id))
+        let freed = store.bytes(of: ids)
+        let paths = picks.flatMap(\.paths).map(Fmt.path)
+        switch settings.autoCleanMode {
+        case .off:
+            return
+        case .preview:
+            AuditLog.append(["preview: would free \(Fmt.bytes(freed)):"] + paths.map { "  would clean \($0)" })
+            deliver(Alerts.preview(items: picks, freed: freed, available: store.available), id: "auto-clean")
+        case .automatic:
+            AuditLog.append(["auto-clean: cleaning about \(Fmt.bytes(freed)):"] + paths.map { "  clean \($0)" })
+            store.clean(ids: ids) { [weak self] outcomes, estimate in
+                let failed = outcomes.filter { !$0.ok }
+                for f in failed { AuditLog.append(["  failed: \(f.error ?? "unknown")"]) }
+                AuditLog.append(["auto-clean: done, \(outcomes.count - failed.count) cleaned, \(failed.count) failed"])
+                self?.deliver(Alerts.cleaned(items: picks, freed: estimate, failures: failed.count), id: "auto-clean")
+            }
+        }
+    }
+
+    // MARK: Delivery
 
     private func notify(_ level: DiskLevel) {
         lastNotified = Date()
-        let available = store.available
-        let recommended = store.bytes(of: store.recommendedIDs)
+        deliver(Alerts.lowSpace(level: level, available: store.available, recommended: store.bytes(of: store.recommendedIDs)), id: "low-space")
+    }
+
+    /// Sends to the macOS notification center and, when configured, to ntfy.
+    private func deliver(_ alert: Alert, id: String) {
+        if store.settings.notify { postLocal(alert, id: id) }
+        if let config = store.settings.ntfyConfig {
+            Task.detached {
+                let result = await NtfyClient().send(alert, to: config)
+                if case .failure(let error) = result { log.error("ntfy delivery failed: \(error.message, privacy: .public)") }
+            }
+        }
+    }
+
+    private func postLocal(_ alert: Alert, id: String) {
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound]) { granted, error in
             log.notice("notification permission granted=\(granted, privacy: .public) error=\(String(describing: error), privacy: .public)")
             guard granted else { return }
             let content = UNMutableNotificationContent()
-            content.title = level == .critical ? "Disk almost full: \(Fmt.bytes(available)) left" : "Disk space low: \(Fmt.bytes(available)) left"
-            content.body = recommended > 0
-                ? "SpaceGuard found \(Fmt.bytes(recommended)) of stale dev caches that are safe to clean. Click to review."
-                : "Click to see which dev caches are taking space."
+            content.title = alert.title
+            content.body = alert.body
             content.sound = .default
-            center.add(UNNotificationRequest(identifier: "low-space", content: content, trigger: nil)) { error in
-                log.notice("low-space notification posted, error=\(String(describing: error), privacy: .public)")
+            center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
+                log.notice("\(id, privacy: .public) notification posted, error=\(String(describing: error), privacy: .public)")
             }
         }
     }
