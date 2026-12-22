@@ -9,6 +9,15 @@
   the gigabytes your dev tools and coding agents left behind and offers to clean them up.
 </p>
 
+> [!NOTE]
+> **This is a fork of [mkrn/spaceguard](https://github.com/mkrn/spaceguard).** It adds two main features:
+>
+> - **Phone alerts through [ntfy](https://ntfy.sh)** when disk space runs low.
+> - **Safe auto-clean:** it frees space by itself when the disk runs low, using only a short list of caches
+>   that tools rebuild on their own. It starts in Preview mode, which deletes nothing.
+>
+> There is no DMG for the fork yet, so you [build it yourself](#install). [All changes in this fork](#what-this-fork-adds).
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
@@ -16,9 +25,9 @@
   </picture>
 </p>
 
-## About this fork
+## What this fork adds
 
-This is a fork of [mkrn/spaceguard](https://github.com/mkrn/spaceguard). It adds:
+Compared with [mkrn/spaceguard](https://github.com/mkrn/spaceguard):
 
 - **Phone alerts through [ntfy](https://ntfy.sh).** Low-space and auto-clean alerts can go to your phone
   as well as the macOS banner. Off by default. See [Phone alerts](#phone-alerts-ntfy).
@@ -31,8 +40,6 @@ This is a fork of [mkrn/spaceguard](https://github.com/mkrn/spaceguard). It adds
 - **Purgeable space and local Time Machine snapshots** are shown under the disk bar, to explain why
   cleaned space may not show up right away. Snapshots are only counted, never deleted.
 - **Unit tests.** `swift test` runs the selection, ntfy, settings and sizing tests, and CI runs them too.
-
-The fork has no DMG release of its own, so build it from source (see [Install](#install)).
 
 ## Why
 
@@ -81,19 +88,12 @@ how long it has sat untouched. The list is ranked so the big, stale, safe-to-del
 
 ## Install
 
-It runs on macOS 14 or later, on Apple silicon or Intel.
+SpaceGuard runs on macOS 14 or later, on Apple silicon or Intel.
 
-This fork's changes aren't in a DMG yet, so [build from source](#build-from-source). The
-[upstream DMG](https://github.com/mkrn/spaceguard/releases/latest/download/SpaceGuard.dmg) installs the
-original app without them.
+### This fork: build it yourself
 
-For the upstream DMG: open it, drag SpaceGuard into Applications and launch it. Your free space, like `117GB`, appears
-in the menu bar; click it to open the panel. The app is signed with a Developer ID and notarized by Apple, so it opens without Gatekeeper warnings.
-To keep it running, turn on **Launch at login** in the gear menu.
-
-### Build from source
-
-Requires Xcode 15 or later (or a Swift 5.9+ toolchain).
+There is no DMG for this fork yet, so the ntfy alerts, auto-clean and the other changes above are only
+available by building from source. You need Xcode 15 or later (or a Swift 5.9+ toolchain).
 
 ```bash
 git clone https://github.com/tjdolaniv/spaceguard.git
@@ -102,13 +102,23 @@ cd spaceguard
 ```
 
 This builds a release binary, wraps it into `SpaceGuard.app`, signs it, copies it to
-`/Applications` (or `~/Applications`) and launches it.
+`/Applications` (or `~/Applications`) and launches it. Your free space, like `117GB`, appears in the
+menu bar; click it to open the panel. To keep it running, turn on **Launch at login** in the gear menu.
 
 > [!NOTE]
 > macOS refuses notification permission to ad-hoc-signed apps. `build.sh` therefore signs with the
 > first "Apple Development" identity in your keychain. A free Apple developer account gets you one
 > through Xcode › Settings › Accounts. Set `SIGN_IDENTITY` to pick a different one. Without an
 > identity everything still works except notifications.
+
+### The original version: download the DMG
+
+If you don't need this fork's changes, download the upstream app:
+
+**[⬇ Download SpaceGuard.dmg (upstream, without this fork's changes)](https://github.com/mkrn/spaceguard/releases/latest/download/SpaceGuard.dmg)**
+
+Open the DMG, drag SpaceGuard into Applications and launch it. It is signed with a Developer ID and
+notarized by Apple, so it opens without Gatekeeper warnings.
 
 ## Releasing
 
